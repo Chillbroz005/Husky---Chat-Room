@@ -131,7 +131,7 @@ async function handleTelegramWebhook(request,env,db,context){
  return json({ok:true})
 }
 async function currentAccount(db,req){const v=visitor(req);if(!v)return null;return db.prepare('SELECT a.id,a.username,a.avatar FROM browser_accounts b JOIN accounts a ON a.id=b.account_id WHERE b.visitor_id=?').bind(v).first()}
-const accountAvatars=['🐺','🐼','🦊','🐯','🐸','🐨','🐙','🚀','🌟','🎧','👾','🐧'];
+const accountAvatars=['🐺','🐼','🦊','🐯','🐸','🐨','🐙','🚀','🌟','🎧','👾','🐧','🐶','🐱','🐰','🐻','🦁','🐵','🦉','🦆','🦄','🦋','🐝','🐢','🐬','🐳','🦈','🐲','🌈','🌙','☀','⚡','❄','🔥','🍀','🌻','🎮','🎨','🎸','⚽'];
 async function isRoomCreatorTarget(db,room,targetId){
  if(!targetId)return false;
  if(targetId===room.creator_id)return true;

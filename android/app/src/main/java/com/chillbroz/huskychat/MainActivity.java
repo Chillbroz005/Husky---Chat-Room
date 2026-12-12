@@ -143,7 +143,14 @@ public final class MainActivity extends Activity {
     private int activeEmojiCat = 0;
     private String cachedGiphyKey = "";
 
-    private static final String[] ACCOUNT_AVATARS = {"🐺", "🐼", "🦊", "🐯", "🐸", "🐨", "🐙", "🚀", "🌟", "🎧", "👾", "🐧"};
+    private static final int DEFAULT_AVATAR_COUNT = 12;
+    private static final String[] ACCOUNT_AVATARS = {
+        "🐺", "🐼", "🦊", "🐯", "🐸", "🐨", "🐙", "🚀", "🌟", "🎧", "👾", "🐧",
+        "🐶", "🐱", "🐰", "🐻", "🦁", "🐵", "🦉", "🦆",
+        "🦄", "🦋", "🐝", "🐢", "🐬", "🐳", "🦈", "🐲",
+        "🌈", "🌙", "☀", "⚡", "❄", "🔥", "🍀", "🌻",
+        "🎮", "🎨", "🎸", "⚽"
+    };
 
     private boolean isDarkMode() {
         String mode = getPreferences(MODE_PRIVATE).getString("theme_mode", "dark");
@@ -2298,7 +2305,7 @@ public final class MainActivity extends Activity {
         TextView avatar = new TextView(this);
         String initial = !userAvatar.isEmpty() ? userAvatar
             : (signedInAccount && !username.isEmpty() ? username.substring(0, 1).toUpperCase(Locale.ROOT)
-            : ACCOUNT_AVATARS[Math.abs(accountKey().hashCode()) % ACCOUNT_AVATARS.length]);
+            : ACCOUNT_AVATARS[Math.abs(accountKey().hashCode() % DEFAULT_AVATAR_COUNT)]);
         avatar.setText(initial);
         avatar.setTextSize(22);
         avatar.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2411,6 +2418,7 @@ public final class MainActivity extends Activity {
 
     private void showAvatarPicker() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setScrollbarFadingEnabled(false);
         LinearLayout options = column();
         options.setPadding(dp(16), dp(8), dp(16), dp(8));
         scroll.addView(options);
