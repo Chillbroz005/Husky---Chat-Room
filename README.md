@@ -9,7 +9,7 @@ A temporary group chat app for Android and the web. Create a room for a meetup, 
 - **Get a group together quickly.** Share an invite link or room code to bring people into the same conversation.
 - **Give the conversation an end time.** Set a room to expire after one minute to 30 days. A room admin can extend it before it expires if plans change.
 - **Manage who joins and what gets posted.** Add an optional password, set room rules, and use moderation tools to mute or block members.
-- **Keep up on Android or the web.** Chat with text, emoji, GIFs, and stickers, and mute individual rooms on Android when you want fewer notifications.
+- **Chat on Android or the web.** Send text, emoji, GIFs, and stickers.
 
 ## Android app previews
 
