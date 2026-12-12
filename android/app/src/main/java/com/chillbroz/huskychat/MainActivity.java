@@ -2410,21 +2410,48 @@ public final class MainActivity extends Activity {
     }
 
     private void showAvatarPicker() {
-        new AlertDialog.Builder(this)
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout options = column();
+        options.setPadding(dp(16), dp(8), dp(16), dp(8));
+        scroll.addView(options);
+        AlertDialog picker = new AlertDialog.Builder(this)
             .setTitle("Choose Husky logo")
-            .setItems(ACCOUNT_AVATARS, (d, idx) -> {
-                String chosen = ACCOUNT_AVATARS[idx];
-                userAvatar = chosen;
-                if (signedInAccount) {
-                    runSilent(() -> api.request("POST", "account/profile", json("avatar", chosen)),
-                        res -> { toast("Logo updated."); showSettings(); }, this::showErrorToast);
-                } else {
-                    toast("Logo updated.");
-                    showSettings();
-                }
-            })
+            .setView(scroll)
             .setNegativeButton("Cancel", null)
-            .show();
+            .create();
+
+        int columns = 4;
+        for (int start = 0; start < ACCOUNT_AVATARS.length; start += columns) {
+            LinearLayout choices = row();
+            options.addView(choices);
+            for (int i = start; i < Math.min(start + columns, ACCOUNT_AVATARS.length); i++) {
+                String chosen = ACCOUNT_AVATARS[i];
+                boolean selected = chosen.equals(userAvatar);
+                TextView tile = label(chosen, 27, cInk());
+                tile.setGravity(Gravity.CENTER);
+                tile.setSelected(selected);
+                tile.setBackground(shape(selected ? cNavPill() : cHomeSearch(), 16));
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(54), 1);
+                size.setMargins(dp(4), dp(4), dp(4), dp(4));
+                choices.addView(tile, size);
+                tile.setOnClickListener(v -> {
+                    picker.dismiss();
+                    if (signedInAccount) {
+                        runSilent(() -> api.request("POST", "account/profile", json("avatar", chosen)),
+                            res -> applyAvatarChoice(chosen), this::showErrorToast);
+                    } else {
+                        applyAvatarChoice(chosen);
+                    }
+                });
+            }
+        }
+        picker.show();
+    }
+
+    private void applyAvatarChoice(String chosen) {
+        userAvatar = chosen;
+        toast("Logo updated.");
+        showSettings();
     }
 
     private void showAccountQuickDialog() {
