@@ -103,7 +103,7 @@ final class HuskyApi {
                     }
                 }
                 if (status < 200 || status >= 300) {
-                    throw new ApiException(status, data.optString("error", "Request failed (" + status + ")."));
+                    throw new ApiException(status, data.optString("code"), data.optString("error", "Request failed (" + status + ")."));
                 }
                 return data;
             }
@@ -170,10 +170,12 @@ final class HuskyApi {
 
     static final class ApiException extends IOException {
         final int status;
+        final String code;
 
-        ApiException(int status, String message) {
+        ApiException(int status, String code, String message) {
             super(message);
             this.status = status;
+            this.code = code;
         }
     }
 }

@@ -1058,8 +1058,25 @@ public final class MainActivity extends Activity {
                         .setNegativeButton("OK", null)
                         .show();
                 }
-            }, this::showErrorToast);
+            }, error -> {
+                if (error instanceof HuskyApi.ApiException apiError && "guest_room_limit".equals(apiError.code)) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("Guest room limit")
+                        .setMessage(apiError.getMessage())
+                        .setPositiveButton("Sign up", (d, w) -> showRoomLimitAuth(true))
+                        .setNeutralButton("Sign in", (d, w) -> showRoomLimitAuth(false))
+                        .setNegativeButton("Close", null)
+                        .show();
+                } else {
+                    showErrorToast(error);
+                }
+            });
         });
+    }
+
+    private void showRoomLimitAuth(boolean signup) {
+        authFromSettings = false;
+        showAuth(signup);
     }
 
     private void showJoinDialog(String existingCode, boolean locked) {

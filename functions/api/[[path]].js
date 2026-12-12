@@ -257,12 +257,31 @@ async function handleRequest({request,env,context}){
   }
   if(path.length===1&&path[0]==='rooms'&&method==='POST'){
    const body=await request.json(),v=visitor(request);if(!v)return fail('Browser identity is missing. Refresh and retry.');
+   const account=await currentAccount(db,request);
+   const guestRoomLimit=5;
+   const activeGuestRooms='SELECT COUNT(*) AS count FROM rooms WHERE creator_id=? AND creator_account_id IS NULL AND expires_at>?';
+   const guestLimitResponse=()=>json({code:'guest_room_limit',error:'Guests can have up to 5 active rooms. Sign up or sign in to create more.'},403);
+   if(!account&&(await db.prepare(activeGuestRooms).bind(v,now()).first()).count>=guestRoomLimit)return guestLimitResponse();
    const clientIp=request.headers.get('CF-Connecting-IP')||v;
    if(!await consumeRateLimit(db,'room_create_visitor',v,5,15*60*1000))return json({error:'Too many rooms created from this browser. Please wait 15 minutes and try again.'},429);
    if(!await consumeRateLimit(db,'room_create_ip',clientIp,10,15*60*1000))return json({error:'Too many rooms created from this network. Please wait 15 minutes and try again.'},429);
    const expires=Number(body.expiresMinutes);if(!Number.isInteger(expires)||expires<1||expires>43200)return fail('Expiry must be from 1 minute to 30 days.');
-   const account=await currentAccount(db,request),roomId=code(),created=now(),name=trim(body.name,48)||`${['Cozy','Happy','Quiet','Sunny','Friendly'][Math.floor(Math.random()*5)]} ${['Corner','Club','Lounge','Room','Hideout'][Math.floor(Math.random()*5)]}`,creator=account?.username||trim(body.creatorName,24)||'Sunny Fox',adminKey=code(8),salt=code(16),pass=trim(body.password,64),pHash=pass?await passwordHash(pass,salt):null;if(pass&&pass.length<8)return fail('Room passwords must be at least 8 characters.');if(await db.prepare('SELECT 1 FROM rooms WHERE name=? COLLATE NOCASE AND expires_at>? LIMIT 1').bind(name,created).first())return fail('That room name is already taken. Choose a different name.',409);
-   await db.batch([db.prepare('INSERT INTO rooms(id,name,creator_name,creator_id,creator_account_id,created_at,expires_at,description,password_salt,password_hash) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(roomId,name,creator,v,account?.id||null,created,created+expires*60000,trim(body.description,180),pass?salt:null,pHash),db.prepare('INSERT INTO room_admins(room_id,visitor_id,key_hash) VALUES(?,?,?)').bind(roomId,'__admin_key__',await digest(adminKey)),db.prepare('INSERT INTO room_admins(room_id,visitor_id,key_hash) VALUES(?,?,?)').bind(roomId,v,await digest(adminKey)),db.prepare('INSERT INTO members(room_id,visitor_id,display_name,joined_at,last_seen) VALUES(?,?,?,?,?)').bind(roomId,v,creator,created,created),db.prepare('INSERT OR IGNORE INTO room_usernames(room_id,display_name,visitor_id,assigned_at) VALUES(?,?,?,?)').bind(roomId,creator,v,created),db.prepare('INSERT INTO activity(room_id,text,created_at) VALUES(?,?,?)').bind(roomId,`${creator} created the room`,created),db.prepare("INSERT INTO messages(room_id,sender_id,display_name,kind,text,created_at) VALUES(?,?,'','event',?,?)").bind(roomId,'',`${creator} created the room`,created)]);
+   const roomId=code(),created=now(),name=trim(body.name,48)||`${['Cozy','Happy','Quiet','Sunny','Friendly'][Math.floor(Math.random()*5)]} ${['Corner','Club','Lounge','Room','Hideout'][Math.floor(Math.random()*5)]}`,creator=account?.username||trim(body.creatorName,24)||'Sunny Fox',adminKey=code(8),salt=code(16),pass=trim(body.password,64),pHash=pass?await passwordHash(pass,salt):null;if(pass&&pass.length<8)return fail('Room passwords must be at least 8 characters.');if(await db.prepare('SELECT 1 FROM rooms WHERE name=? COLLATE NOCASE AND expires_at>? LIMIT 1').bind(name,created).first())return fail('That room name is already taken. Choose a different name.',409);
+   const adminHash=await digest(adminKey);
+   // Check the cap again inside the write so requests cannot create a sixth active guest room concurrently.
+   const roomInserted="EXISTS (SELECT 1 FROM room_admins WHERE room_id=? AND visitor_id='__admin_key__' AND key_hash=?)";
+   const [insertRoom]=await db.batch([
+    db.prepare(`INSERT INTO rooms(id,name,creator_name,creator_id,creator_account_id,created_at,expires_at,description,password_salt,password_hash)
+     SELECT ?,?,?,?,?,?,?,?,?,? WHERE ? IS NOT NULL OR (${activeGuestRooms}) < ?`)
+      .bind(roomId,name,creator,v,account?.id??null,created,created+expires*60000,trim(body.description,180),pass?salt:null,pHash,account?.id??null,v,created,guestRoomLimit),
+    db.prepare('INSERT INTO room_admins(room_id,visitor_id,key_hash) SELECT ?,?,? WHERE changes()=1').bind(roomId,'__admin_key__',adminHash),
+    db.prepare(`INSERT INTO room_admins(room_id,visitor_id,key_hash) SELECT ?,?,? WHERE ${roomInserted}`).bind(roomId,v,adminHash,roomId,adminHash),
+    db.prepare(`INSERT INTO members(room_id,visitor_id,display_name,joined_at,last_seen) SELECT ?,?,?,?,? WHERE ${roomInserted}`).bind(roomId,v,creator,created,created,roomId,adminHash),
+    db.prepare(`INSERT OR IGNORE INTO room_usernames(room_id,display_name,visitor_id,assigned_at) SELECT ?,?,?,? WHERE ${roomInserted}`).bind(roomId,creator,v,created,roomId,adminHash),
+    db.prepare(`INSERT INTO activity(room_id,text,created_at) SELECT ?,?,? WHERE ${roomInserted}`).bind(roomId,`${creator} created the room`,created,roomId,adminHash),
+    db.prepare(`INSERT INTO messages(room_id,sender_id,display_name,kind,text,created_at) SELECT ?,?,'','event',?,? WHERE ${roomInserted}`).bind(roomId,'',`${creator} created the room`,created,roomId,adminHash)
+   ]);
+   if(!insertRoom.meta.changes)return guestLimitResponse();
    return json({room:await publicRoom(db,roomId),adminKey,creatorName:creator},201);
   }
   if(path[0]!=='rooms'||!path[1])return fail('Not found.',404);

@@ -95,6 +95,41 @@ function cookieHeader(res) {
   return raw.split(';')[0];
 }
 
+test('runtime: guests can have five active rooms and can create more after signing up', { skip: !DatabaseSync }, async () => {
+  const DB = createTestDb();
+  const env = { SESSION_SECRET: secret, DB };
+  const session = await onRequest({ request: new Request('https://example.test/api/account'), env });
+  const Cookie = cookieHeader(session);
+  const post = (path, body) => onRequest({
+    request: new Request(`https://example.test/api/${path}`, {
+      method: 'POST',
+      headers: { Cookie, 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    }),
+    env
+  });
+  const create = name => post('rooms', { name, expiresMinutes: 60 });
+  const rooms = [];
+  for (let i = 0; i < 5; i++) {
+    const response = await create(`Guest room ${i}`);
+    assert.equal(response.status, 201);
+    rooms.push((await response.json()).room.id);
+  }
+  const blocked = await create('Guest room six');
+  assert.equal(blocked.status, 403);
+  assert.equal((await blocked.json()).code, 'guest_room_limit');
+
+  await DB.prepare('UPDATE rooms SET expires_at=? WHERE id=?').bind(Date.now() - 1, rooms[0]).run();
+  await DB.prepare('UPDATE api_rate_limits SET created_at=0').run();
+  assert.equal((await create('Replacement room')).status, 201);
+
+  const signup = await post('account/signup', {
+    username: 'NewHost', email: 'newhost@example.test', password: 'password123'
+  });
+  assert.ok(signup.ok);
+  assert.equal((await create('Signed-in room six')).status, 201);
+});
+
 test('runtime: assigned usernames cannot be reused until the room expires, and room password never grants admin', { skip: !DatabaseSync }, async () => {
   const DB = createTestDb();
   const env = { SESSION_SECRET: secret, DB };
