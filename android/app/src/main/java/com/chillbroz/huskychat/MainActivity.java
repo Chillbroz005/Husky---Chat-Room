@@ -469,19 +469,26 @@ public final class MainActivity extends Activity {
         EditText password = field("Password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 128);
         card.addView(password);
 
-        CheckBox acceptance = acceptanceBox();
         if (signup) {
+            String terms = "Terms & Community Rules";
+            String prefix = "By creating an account, you agree to Husky’s ";
+            SpannableStringBuilder agreement = new SpannableStringBuilder(prefix + terms + ".");
+            agreement.setSpan(new ClickableSpan() {
+                @Override public void onClick(View view) {
+                    showPolicy(PolicyDocuments.Page.TERMS);
+                }
+            }, prefix.length(), prefix.length() + terms.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            TextView notice = label("", 14, cMuted());
+            notice.setText(agreement);
+            notice.setLinkTextColor(cLink());
+            notice.setMovementMethod(LinkMovementMethod.getInstance());
             card.addView(space(8));
-            card.addView(waButton("Read terms & community rules", false, () -> showPolicy(PolicyDocuments.Page.TERMS)));
-            card.addView(acceptance);
+            card.addView(notice);
         }
 
         card.addView(space(12));
         card.addView(waButton(signup ? "Create account" : "Sign in", true, () -> {
-            if (signup && !acceptance.isChecked()) {
-                status.setText("Accept the terms and community rules to create an account.");
-                return;
-            }
             String handle = value(name);
             if (signup && (!handle.matches("[A-Za-z0-9_]{3,24}") || value(email).isEmpty())) {
                 status.setText("Enter an email and a username with 3–24 letters, numbers, or underscores.");
