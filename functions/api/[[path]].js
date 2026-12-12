@@ -172,6 +172,31 @@ async function reserveAnonymousName(db,roomId,visitorId){
  }
  throw new Error('Could not assign a unique anonymous username. Please retry.');
 }
+const roomPageSize = 150;
+
+async function readRoomMessages(db,id,visitorId,accountId,{master=false,before=null}={}) {
+ const sql=`SELECT m.*,ba.account_id AS sender_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,
+  (SELECT json_group_array(json_object('emoji',emoji,'count',total))
+   FROM (SELECT emoji,COUNT(*) AS total FROM message_reactions
+    WHERE room_id=m.room_id AND message_id=m.id GROUP BY emoji)) AS reactions
+  FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id
+  LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.sender_id WHERE m.room_id=?
+  ${before===null?'':'AND m.id<?'} ORDER BY m.id DESC ${master&&before===null?'':'LIMIT '+(roomPageSize+1)}`;
+ const result=await db.prepare(sql).bind(...(before===null?[id]:[id,before])).all();
+ const rows=result.results||[];
+ const more=(!master||before!==null)&&rows.length>roomPageSize;
+ if(more)rows.pop();
+ const oldest=rows.at(-1)?.id;
+ return {
+  olderBefore:more?oldest:null,
+  messages:rows.reverse().map(x=>({id:x.id,senderId:x.sender_id,
+   isMine:x.sender_id===visitorId||!!accountId&&x.sender_account_id===accountId,
+   displayName:x.display_name,kind:x.kind,text:x.text,gifUrl:x.gif_url,createdAt:x.created_at,
+   editedAt:x.edited_at||null,replyToId:x.reply_to_id||null,reactions:JSON.parse(x.reactions),
+   role:x.is_admin?'admin':'member'}))
+ };
+}
+
 async function handleRequest({request,env,context}){
  if(!env.DB)return fail('Cloudflare D1 binding DB is missing. See README setup.',503);
  const db=env.DB.withSession('first-primary'),method=request.method,path=new URL(request.url).pathname.replace(/^\/api\/?/,'').split('/').filter(Boolean).map(decodeURIComponent),master=isMaster(request,env);
@@ -237,7 +262,7 @@ async function handleRequest({request,env,context}){
     WHERE r.expires_at>? AND (r.creator_id=? OR r.creator_account_id=? OR self.visitor_id IS NOT NULL
      OR r.id IN(SELECT id FROM rooms WHERE expires_at>? ORDER BY created_at DESC LIMIT 100))
     GROUP BY r.id ORDER BY COALESCE(lm.created_at,r.created_at) DESC,r.created_at DESC,r.id`).bind(stamp-30000,v,stamp,v,account?.id||'',stamp).all();
-   const stats=await db.prepare("SELECT (SELECT COUNT(*) FROM rooms WHERE expires_at>?) room_count,(SELECT COUNT(*) FROM messages m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>? AND m.kind!='event') message_count,(SELECT COUNT(*) FROM members m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>?) member_count,(SELECT COUNT(*) FROM members m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>? AND m.last_seen>?) online_count").bind(stamp,stamp,stamp,stamp,stamp-30000).first();
+   const stats=await db.prepare("SELECT (SELECT COUNT(*) FROM rooms WHERE expires_at>?) room_count,(SELECT COUNT(*) FROM messages m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>? AND m.kind!='event') message_count,(SELECT COUNT(*) FROM members m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>?) member_count,(SELECT COUNT(DISTINCT CASE WHEN b.account_id IS NULL THEN 'guest:'||m.visitor_id ELSE 'account:'||b.account_id END) FROM members m JOIN rooms r ON r.id=m.room_id LEFT JOIN browser_accounts b ON b.visitor_id=m.visitor_id WHERE r.expires_at>? AND m.last_seen>?) online_count").bind(stamp,stamp,stamp,stamp,stamp-30000).first();
    return json({rooms:(rows.results||[]).map(r=>({...safeRoom(r,r.member_count),
     isYourRoom:r.creator_id===v||!!account&&r.creator_account_id===account.id,isJoined:!!r.joined_visitor,
     onlineCount:r.online_count||0,messageCount:r.message_count,
@@ -248,7 +273,7 @@ async function handleRequest({request,env,context}){
   if(path.length===1&&path[0]==='master'&&method==='GET'){
    if(!master)return fail('Master admin access is required.',403);
    const masterVisitor=visitor(request);if(masterVisitor)await db.prepare('DELETE FROM members WHERE visitor_id=?').bind(masterVisitor).run();
-   const stamp=now();const [rows,stats]=await Promise.all([db.prepare("SELECT r.*,COUNT(m.visitor_id) member_count,SUM(CASE WHEN m.last_seen>? THEN 1 ELSE 0 END) online_count,(SELECT COUNT(*) FROM messages x WHERE x.room_id=r.id AND x.kind!='event') message_count FROM rooms r LEFT JOIN members m ON m.room_id=r.id WHERE r.expires_at>? GROUP BY r.id ORDER BY r.created_at DESC LIMIT 100").bind(stamp-30000,stamp).all(),db.prepare("SELECT (SELECT COUNT(*) FROM rooms WHERE expires_at>?) room_count,(SELECT COUNT(*) FROM messages m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>? AND m.kind!='event') message_count,(SELECT COUNT(*) FROM members m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>?) member_count,(SELECT COUNT(*) FROM members m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>? AND m.last_seen>?) online_count").bind(stamp,stamp,stamp,stamp,stamp-30000).first()]);
+   const stamp=now();const [rows,stats]=await Promise.all([db.prepare("SELECT r.*,COUNT(m.visitor_id) member_count,SUM(CASE WHEN m.last_seen>? THEN 1 ELSE 0 END) online_count,(SELECT COUNT(*) FROM messages x WHERE x.room_id=r.id AND x.kind!='event') message_count FROM rooms r LEFT JOIN members m ON m.room_id=r.id WHERE r.expires_at>? GROUP BY r.id ORDER BY r.created_at DESC LIMIT 100").bind(stamp-30000,stamp).all(),db.prepare("SELECT (SELECT COUNT(*) FROM rooms WHERE expires_at>?) room_count,(SELECT COUNT(*) FROM messages m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>? AND m.kind!='event') message_count,(SELECT COUNT(*) FROM members m JOIN rooms r ON r.id=m.room_id WHERE r.expires_at>?) member_count,(SELECT COUNT(DISTINCT CASE WHEN b.account_id IS NULL THEN 'guest:'||m.visitor_id ELSE 'account:'||b.account_id END) FROM members m JOIN rooms r ON r.id=m.room_id LEFT JOIN browser_accounts b ON b.visitor_id=m.visitor_id WHERE r.expires_at>? AND m.last_seen>?) online_count").bind(stamp,stamp,stamp,stamp,stamp-30000).first()]);
    return json({rooms:(rows.results||[]).map(r=>({...safeRoom(r,r.member_count),onlineCount:r.online_count||0,messageCount:r.message_count})),stats:{rooms:stats?.room_count||0,messages:stats?.message_count||0,members:stats?.member_count||0,online:stats?.online_count||0}});
   }
   if(path.length===1&&path[0]==='media'&&method==='GET'){
@@ -293,12 +318,16 @@ async function handleRequest({request,env,context}){
     return stub.fetch(new Request('https://realtime/connect',request));
    }
 if(path.length===2&&method==='GET'){
-   const account=await currentAccount(db,request),isYourRoom=room.creator_id===visitor(request)||!!account&&room.creator_account_id===account.id;let m=await member(db,request,id);if(master&&m){await db.prepare('DELETE FROM members WHERE room_id=? AND visitor_id=?').bind(id,visitor(request)).run();m=null}if(!m&&!master){if(await db.prepare('SELECT 1 FROM blocked WHERE room_id=? AND visitor_id=?').bind(id,visitor(request)).first())return fail('You are blocked from this room.',403);return json({room:{...await publicRoom(db,id),isYourRoom}})}
-   const isAdmin=await admin(db,request,id,env),v=visitor(request);if(m)await db.prepare('UPDATE members SET last_seen=? WHERE room_id=? AND visitor_id=?').bind(now(),id,v).run();
-   const messageSql=master?'SELECT m.*,ba.account_id AS sender_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.sender_id WHERE m.room_id=? ORDER BY m.id':'SELECT m.*,ba.account_id AS sender_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.sender_id WHERE m.room_id=? ORDER BY m.id DESC LIMIT 150';
+   const cursor=new URL(request.url).searchParams.get('before');
+   const before=cursor===null?null:Number(cursor);
+   if(before!==null&&(!/^\d+$/.test(cursor)||!Number.isSafeInteger(before)||before<1))return fail('Invalid message history cursor.');
+   const account=await currentAccount(db,request),isYourRoom=room.creator_id===visitor(request)||!!account&&room.creator_account_id===account.id;let m=await member(db,request,id);if(master&&m&&before===null){await db.prepare('DELETE FROM members WHERE room_id=? AND visitor_id=?').bind(id,visitor(request)).run();m=null}if(!m&&!master){if(await db.prepare('SELECT 1 FROM blocked WHERE room_id=? AND visitor_id=?').bind(id,visitor(request)).first())return fail('You are blocked from this room.',403);if(before!==null)return fail('Join this room first.',403);return json({room:{...await publicRoom(db,id),isYourRoom}})}
+   const v=visitor(request);
+   if(before!==null)return json(await readRoomMessages(db,id,v,account?.id,{master,before}));
+   const isAdmin=await admin(db,request,id,env);if(m)await db.prepare('UPDATE members SET last_seen=? WHERE room_id=? AND visitor_id=?').bind(now(),id,v).run();
    const activitySql=master?'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id':'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id DESC LIMIT 40';
-   const [messages,members,activityRows,blockedRows,reactionRows]=await Promise.all([db.prepare(messageSql).bind(id).all(),db.prepare('SELECT m.visitor_id,m.display_name,m.last_seen,ba.account_id AS member_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,CASE WHEN z.visitor_id IS NULL THEN 0 ELSE 1 END AS muted FROM members m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.visitor_id LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.visitor_id LEFT JOIN muted z ON z.room_id=m.room_id AND z.visitor_id=m.visitor_id WHERE m.room_id=? ORDER BY m.joined_at').bind(id).all(),isAdmin?db.prepare(activitySql).bind(id).all():Promise.resolve({results:[]}),master?db.prepare('SELECT visitor_id,created_at FROM blocked WHERE room_id=? ORDER BY created_at DESC').bind(id).all():Promise.resolve({results:[]}),db.prepare('SELECT message_id,emoji,COUNT(*) AS count FROM message_reactions WHERE room_id=? GROUP BY message_id,emoji').bind(id).all()]);
-   return json({room:{...safeRoom(room,(members.results||[]).length),isYourRoom},member:{displayName:m?.display_name||'',role:isAdmin?'admin':'member',isCreator:room.creator_id===v||(!!account&&room.creator_account_id===account.id)||(isAdmin&&await hasPrimaryKey(db,id,request.headers.get('X-Admin-Key')||'')),isMaster:master},messages:(messages.results||[]).reverse().map(x=>({id:x.id,senderId:x.sender_id,isMine:x.sender_id===v||(!!account&&x.sender_account_id===account.id),displayName:x.display_name,kind:x.kind,text:x.text,gifUrl:x.gif_url,createdAt:x.created_at,editedAt:x.edited_at||null,replyToId:x.reply_to_id||null,reactions:(reactionRows.results||[]).filter(r=>r.message_id===x.id).map(r=>({emoji:r.emoji,count:r.count})),role:x.is_admin?'admin':'member'})),members:(members.results||[]).map(x=>({visitorId:x.visitor_id,displayName:x.display_name,lastSeen:x.last_seen,role:x.is_admin||(isAdmin&&x.visitor_id===v)?'admin':'member',muted:!!x.muted,isCreator:x.visitor_id===room.creator_id||(!!room.creator_account_id&&x.member_account_id===room.creator_account_id)})),activity:(activityRows.results||[]).reverse(),blocked:(blockedRows.results||[]).map(x=>({visitorId:x.visitor_id,createdAt:x.created_at}))});
+   const [messagePage,members,activityRows,blockedRows]=await Promise.all([readRoomMessages(db,id,v,account?.id,{master}),db.prepare('SELECT m.visitor_id,m.display_name,m.last_seen,ba.account_id AS member_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,CASE WHEN z.visitor_id IS NULL THEN 0 ELSE 1 END AS muted FROM members m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.visitor_id LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.visitor_id LEFT JOIN muted z ON z.room_id=m.room_id AND z.visitor_id=m.visitor_id WHERE m.room_id=? ORDER BY m.joined_at').bind(id).all(),isAdmin?db.prepare(activitySql).bind(id).all():Promise.resolve({results:[]}),master?db.prepare('SELECT visitor_id,created_at FROM blocked WHERE room_id=? ORDER BY created_at DESC').bind(id).all():Promise.resolve({results:[]})]);
+   return json({room:{...safeRoom(room,(members.results||[]).length),isYourRoom},member:{displayName:m?.display_name||'',role:isAdmin?'admin':'member',isCreator:room.creator_id===v||(!!account&&room.creator_account_id===account.id)||(isAdmin&&await hasPrimaryKey(db,id,request.headers.get('X-Admin-Key')||'')),isMaster:master},...messagePage,members:(members.results||[]).map(x=>({visitorId:x.visitor_id,displayName:x.display_name,lastSeen:x.last_seen,role:x.is_admin||(isAdmin&&x.visitor_id===v)?'admin':'member',muted:!!x.muted,isCreator:x.visitor_id===room.creator_id||(!!room.creator_account_id&&x.member_account_id===room.creator_account_id)})),activity:(activityRows.results||[]).reverse(),blocked:(blockedRows.results||[]).map(x=>({visitorId:x.visitor_id,createdAt:x.created_at}))});
   }
   if(path.length===3&&path[2]==='invite'&&method==='GET'){
    if(!await admin(db,request,id,env))return fail('Only a room admin can generate an invite link.',403);

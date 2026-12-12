@@ -8,7 +8,7 @@ let DatabaseSync = null;
 try {
   ({ DatabaseSync } = await import('node:sqlite'));
 } catch {
-  // Node < 22.5 (e.g. Node 20 in CI) does not include node:sqlite
+  // Local runs on Node versions before 22.5 lack node:sqlite.
 }
 
 const secret = 'test-only-session-secret-at-least-32-characters';
@@ -128,6 +128,56 @@ test('runtime: guests can have five active rooms and can create more after signi
   });
   assert.ok(signup.ok);
   assert.equal((await create('Signed-in room six')).status, 201);
+});
+
+test('runtime: older messages use room-scoped pages and preserve reactions', { skip: !DatabaseSync }, async () => {
+  const DB = createTestDb();
+  const env = { SESSION_SECRET: secret, DB };
+  const created = await onRequest({
+    request: new Request('https://example.test/api/rooms', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'History room', expiresMinutes: 60 })
+    }),
+    env
+  });
+  assert.equal(created.status, 201);
+  const cookie = cookieHeader(created);
+  const { room } = await created.json();
+  const visitor = created.headers.get('X-Husky-Visitor-Id');
+  const insert = DB.prepare(`INSERT INTO messages(room_id,sender_id,display_name,kind,text,created_at)
+    VALUES(?,?,?,'text',?,?)`);
+  for (let i = 0; i < 151; i++) {
+    await insert.bind(room.id, visitor, 'Host', `Message ${i}`, Date.now()).run();
+  }
+  const old = await DB.prepare('SELECT id FROM messages WHERE room_id=? AND text=?').bind(room.id, 'Message 0').first();
+  await DB.prepare('INSERT INTO message_reactions(room_id,message_id,visitor_id,emoji,created_at) VALUES(?,?,?,?,?)')
+    .bind(room.id, old.id, visitor, '👍', Date.now()).run();
+  const get = (suffix = '', headers = { Cookie: cookie }) => onRequest({
+    request: new Request(`https://example.test/api/rooms/${room.id}${suffix}`, { headers }), env
+  });
+  const recent = await (await get()).json();
+  assert.equal(recent.messages.length, 150);
+  assert.equal(recent.olderBefore, recent.messages[0].id);
+  const older = await (await get(`?before=${recent.olderBefore}`)).json();
+  assert.equal(older.olderBefore, null);
+  assert.equal(older.messages.length, 2);
+  assert.equal(older.messages[1].text, 'Message 0');
+  assert.deepEqual(older.messages[1].reactions, [{ emoji: '👍', count: 1 }]);
+  assert.equal((await get(`?before=${recent.olderBefore}`, {})).status, 403);
+  assert.equal((await get('?before=invalid')).status, 400);
+
+  const second = await onRequest({
+    request: new Request('https://example.test/api/rooms', {
+      method: 'POST', headers: { Cookie: cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Another room', expiresMinutes: 60 })
+    }),
+    env
+  });
+  assert.equal(second.status, 201);
+  const list = await onRequest({ request: new Request('https://example.test/api/rooms', { headers: { Cookie: cookie } }), env });
+  const directory = await list.json();
+  assert.equal(directory.rooms.filter(entry => entry.onlineCount === 1).length, 2);
+  assert.equal(directory.stats.online, 1);
 });
 
 test('runtime: assigned usernames cannot be reused until the room expires, and room password never grants admin', { skip: !DatabaseSync }, async () => {

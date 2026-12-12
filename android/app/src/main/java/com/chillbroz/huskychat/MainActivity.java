@@ -42,6 +42,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -198,6 +199,8 @@ public final class MainActivity extends Activity {
     private boolean sending;
     private long messageMutationVersion;
     private JSONObject currentThread;
+    private View olderMessagesButton;
+    private long olderMessagesBefore;
     private JSONArray cachedRooms = new JSONArray();
     private String roomFilter = "";
     private int activeRoomTab = 0; // 0 = All Rooms, 1 = My Rooms, 2 = Archived
@@ -208,8 +211,7 @@ public final class MainActivity extends Activity {
     private boolean refreshing;
     private boolean visible;
     private boolean destroyed;
-    private boolean showingAccountForm;
-    private boolean authFromSettings;
+    private Runnable screenBack;
     private boolean roomsVisible;
     private boolean appUnlocked;
     private boolean wasBackgrounded;
@@ -222,9 +224,11 @@ public final class MainActivity extends Activity {
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            if (roomId == null || (!visible && HuskyPush.registered(MainActivity.this, roomId))) return;
+            if (roomId == null || !appUnlocked) return;
+            boolean pushRegistered = HuskyPush.registered(MainActivity.this, roomId);
+            if (!visible && pushRegistered) return;
             refreshChat();
-            main.postDelayed(this, visible ? 4000 : 7000);
+            main.postDelayed(this, visible ? (pushRegistered ? 20000 : 4000) : 30000);
         }
     };
 
@@ -291,10 +295,7 @@ public final class MainActivity extends Activity {
             intent.removeExtra("notification_room");
             if (code != null && code.matches("[A-Z0-9]{6}")) {
                 pendingNotificationRoom = code;
-                if (api != null && root != null && !busy && (!isAppLockEnabled() || appUnlocked)) {
-                    pendingNotificationRoom = "";
-                    if (!code.equals(roomId)) joinRoom(code, "", signedInAccount ? username : "");
-                }
+                openPendingNotificationRoom();
             }
         }
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
@@ -307,37 +308,96 @@ public final class MainActivity extends Activity {
         if (shared.isEmpty()) return;
         if (shared.length() > 255) shared = shared.substring(0, 255);
         pendingSharedText = shared;
-        if (roomId != null && composer != null) {
-            composer.setText(pendingSharedText);
-            composer.setSelection(pendingSharedText.length());
-            pendingSharedText = "";
-            toast("Shared text ready to send.");
-        } else if (root != null) {
+        if (roomId != null && composer != null && appUnlocked && visible) {
+            applySharedText();
+        } else if (roomsVisible && appUnlocked) {
             toast("Choose a room to send the shared text.");
         }
+    }
+
+    private void applySharedText() {
+        if (pendingSharedText.isEmpty()) return;
+        String shared = pendingSharedText;
+        pendingSharedText = "";
+        if (composer.getText().length() == 0) {
+            composer.setText(shared);
+            composer.setSelection(composer.length());
+            toast("Shared text ready to send.");
+            return;
+        }
+        EditText draft = composer;
+        new AlertDialog.Builder(this)
+            .setTitle("Replace your draft?")
+            .setMessage("You already have an unsent message in this room.")
+            .setNegativeButton("Keep draft", null)
+            .setPositiveButton("Replace", (dialog, which) -> {
+                if (composer != draft || roomId == null || !appUnlocked) return;
+                draft.setText(shared);
+                draft.setSelection(draft.length());
+            })
+            .show();
+    }
+
+    private boolean openPendingNotificationRoom() {
+        if (pendingNotificationRoom.isEmpty() || busy || destroyed || !visible || !appUnlocked
+                || api == null || (!roomsVisible && roomId == null)) return false;
+        String code = pendingNotificationRoom;
+        pendingNotificationRoom = "";
+        if (code.equals(roomId)) return false;
+        joinRoom(code, "", signedInAccount ? username : "");
+        return true;
     }
 
     @Override protected void onStart() {
         super.onStart();
         visible = true;
-        HuskyPush.visibleRoom = roomId == null ? "" : roomId;
+        HuskyPush.visibleRoom = !appUnlocked || roomId == null ? "" : roomId;
         HuskyPush.visibleListener = code -> main.post(() -> {
-            if (visible && code.equals(roomId)) refreshChat();
-            else if (visible && roomsVisible) renderRoomsList();
+            if (visible && appUnlocked && code.equals(roomId)) refreshChat();
+            else if (visible && appUnlocked && roomsVisible) renderRoomsList();
         });
         if (wasBackgrounded && isAppLockEnabled()) {
             wasBackgrounded = false;
-            appUnlocked = false;
-            showAppLockScreen(() -> {
-                appUnlocked = true;
-                if (roomId != null) scheduleRefresh();
-                else openHusky();
-            });
+            if (appUnlocked) lockCurrentScreen();
             return;
         }
         wasBackgrounded = false;
+        if (openPendingNotificationRoom()) return;
+        if (appUnlocked && roomId != null && composer != null) applySharedText();
         scheduleRefresh();
-        if (api != null && roomsVisible && root != null) fetchRooms();
+        if (appUnlocked && api != null && roomsVisible && root != null) fetchRooms();
+    }
+
+    private void lockCurrentScreen() {
+        ViewGroup content = findViewById(android.R.id.content);
+        View previous = content.getChildAt(0);
+        LinearLayout previousRoot = root;
+        TextView previousStatus = status;
+        Runnable previousBack = screenBack;
+        boolean wasRoomsVisible = roomsVisible;
+        appUnlocked = false;
+        HuskyPush.visibleRoom = "";
+        main.removeCallbacks(refresh);
+        showAppLockScreen(() -> {
+            if (appUnlocked) return;
+            appUnlocked = true;
+            if (previous == null) {
+                openHusky();
+                return;
+            }
+            root = previousRoot;
+            status = previousStatus;
+            screenBack = previousBack;
+            roomsVisible = wasRoomsVisible;
+            viewVersion++;
+            setContentView(previous);
+            previous.requestApplyInsets();
+            HuskyPush.visibleRoom = roomId == null ? "" : roomId;
+            if (openPendingNotificationRoom()) return;
+            if (roomId != null && composer != null) applySharedText();
+            scheduleRefresh();
+            if (roomsVisible) fetchRooms();
+        });
     }
 
     @Override protected void onStop() {
@@ -366,6 +426,10 @@ public final class MainActivity extends Activity {
     }
 
     private void navigateBack() {
+        if (!appUnlocked) {
+            if (!moveTaskToBack(false)) finish();
+            return;
+        }
         if (pickerDrawer != null && pickerDrawer.getVisibility() == View.VISIBLE) {
             pickerDrawer.setVisibility(View.GONE);
             return;
@@ -376,14 +440,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (busy) return;
-        if (showingAccountForm) {
-            if (authFromSettings) {
-                authFromSettings = false;
-                showSettings();
-            } else {
-                showAccountOptions();
-            }
-        }
+        if (screenBack != null) screenBack.run();
         else if (!moveTaskToBack(false)) finish();
     }
 
@@ -435,9 +492,9 @@ public final class MainActivity extends Activity {
         card.addView(label("Welcome to Husky", 20, cInk(), true));
         card.addView(label("Sign in to keep your username across devices, or continue as a guest.", 14, cMuted()));
         card.addView(space(14));
-        card.addView(waButton("Sign in", true, () -> { authFromSettings = false; showAuth(false); }));
+        card.addView(waButton("Sign in", true, () -> showAuth(false, this::showAccountOptions)));
         card.addView(space(8));
-        card.addView(waButton("Create account", false, () -> { authFromSettings = false; showAuth(true); }));
+        card.addView(waButton("Create account", false, () -> showAuth(true, this::showAccountOptions)));
         card.addView(space(8));
         card.addView(waButton("Continue as Guest", false, this::continueAsGuest));
         root.addView(card);
@@ -453,10 +510,10 @@ public final class MainActivity extends Activity {
         else showPolicyAcceptance(true);
     }
 
-    private void showAuth(boolean signup) {
+    private void showAuth(boolean signup, Runnable back) {
         simpleScreen(signup ? "Create account" : "Sign in",
             signup ? "Keep the same username everywhere" : "Use your Husky username or email");
-        showingAccountForm = true;
+        screenBack = back;
 
         LinearLayout card = column();
         card.setBackground(shape(cCard(), 16));
@@ -510,7 +567,7 @@ public final class MainActivity extends Activity {
             }, this::showError);
         }));
         card.addView(space(8));
-        card.addView(waButton("Back", false, () -> { if (!busy) { if (hasGuestAccepted()) showSettings(); else showAccountOptions(); } }));
+        card.addView(waButton("Back", false, this::navigateBack));
         root.addView(card);
     }
 
@@ -546,6 +603,7 @@ public final class MainActivity extends Activity {
 
     private void showPolicyAcceptance(boolean guestMode) {
         simpleScreen("Review Husky’s rules", "Read and accept before joining chats");
+        screenBack = guestMode ? this::showAccountOptions : this::signOut;
         LinearLayout card = column();
         card.setBackground(shape(cCard(), 16));
         card.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -564,10 +622,7 @@ public final class MainActivity extends Activity {
             showRooms();
         }));
         card.addView(space(8));
-        card.addView(waButton("Back", false, () -> {
-            if (guestMode) showAccountOptions();
-            else signOut();
-        }));
+        card.addView(waButton("Back", false, this::navigateBack));
         root.addView(card);
     }
 
@@ -592,7 +647,7 @@ public final class MainActivity extends Activity {
         pickerDrawer = null;
         main.removeCallbacks(refresh);
         viewVersion++;
-        showingAccountForm = false;
+        screenBack = null;
         busy = false;
         hideKeyboard();
 
@@ -804,11 +859,7 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(isDarkMode() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         setContentView(frame);
         frame.requestApplyInsets();
-        if (!pendingNotificationRoom.isEmpty()) {
-            String code = pendingNotificationRoom;
-            pendingNotificationRoom = "";
-            joinRoom(code, "", signedInAccount ? username : "");
-        } else {
+        if (!openPendingNotificationRoom()) {
             if (cachedRooms.length() > 0) renderRoomsList();
             fetchRooms();
         }
@@ -1082,8 +1133,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showRoomLimitAuth(boolean signup) {
-        authFromSettings = false;
-        showAuth(signup);
+        showAuth(signup, this::showRooms);
     }
 
     private void showJoinDialog(String existingCode, boolean locked) {
@@ -1246,6 +1296,11 @@ public final class MainActivity extends Activity {
         status.setVisibility(View.GONE);
         page.addView(status);
 
+        olderMessagesBefore = 0;
+        olderMessagesButton = waButton("Older messages", false, () -> showOlderMessages(olderMessagesBefore));
+        olderMessagesButton.setVisibility(View.GONE);
+        page.addView(olderMessagesButton);
+
         thread = new ScrollView(this);
         thread.setFillViewport(true);
         messages = column();
@@ -1341,11 +1396,7 @@ public final class MainActivity extends Activity {
         page.animate().alpha(1f).translationX(0f).setDuration(170).start();
         page.requestApplyInsets();
 
-        if (!pendingSharedText.isEmpty()) {
-            composer.setText(pendingSharedText);
-            composer.setSelection(pendingSharedText.length());
-            pendingSharedText = "";
-        }
+        applySharedText();
         scheduleRefresh();
     }
 
@@ -1567,7 +1618,7 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshChat() {
-        if (refreshing || roomId == null) return;
+        if (refreshing || roomId == null || !appUnlocked) return;
         refreshing = true;
         String code = roomId;
         String key = roomAdminKey;
@@ -1596,6 +1647,43 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void showOlderMessages(long before) {
+        if (before <= 0 || roomId == null) return;
+        String id = roomId;
+        String key = roomAdminKey;
+        runSilent(() -> api.request("GET", "rooms/" + id + "?before=" + before, null, key), data -> {
+            JSONArray entries = data.optJSONArray("messages");
+            Set<String> blocked = blockedSenders();
+            StringBuilder history = new StringBuilder();
+            DateFormat time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT);
+            for (int i = 0; entries != null && i < entries.length(); i++) {
+                JSONObject message = entries.optJSONObject(i);
+                if (message == null || blocked.contains(message.optString("senderId"))) continue;
+                if (history.length() > 0) history.append("\n\n");
+                if (!"event".equals(message.optString("kind"))) {
+                    history.append(message.optString("displayName")).append(" · ")
+                        .append(time.format(new Date(message.optLong("createdAt")))).append('\n');
+                }
+                history.append(message.optString("text"));
+                if ("gif".equals(message.optString("kind"))) {
+                    history.append("\n").append(message.optString("gifUrl"));
+                }
+            }
+            TextView text = label(history.length() == 0 ? "No older messages." : history.toString(), 15, cInk());
+            text.setPadding(dp(18), dp(10), dp(18), dp(14));
+            text.setLinkTextColor(cLink());
+            Linkify.addLinks(text, Linkify.WEB_URLS);
+            text.setMovementMethod(LinkMovementMethod.getInstance());
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(text);
+            AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle("Older messages").setView(scroll).setNegativeButton("Close", null);
+            long next = data.optLong("olderBefore", 0);
+            if (next > 0) dialog.setPositiveButton("Load earlier", (d, w) -> showOlderMessages(next));
+            dialog.show();
+        }, this::showErrorToast);
+    }
+
     private void displayThread(JSONObject data) {
         JSONObject room = data.optJSONObject("room");
         JSONObject mem = data.optJSONObject("member");
@@ -1604,6 +1692,8 @@ public final class MainActivity extends Activity {
             return;
         }
         currentThread = data;
+        olderMessagesBefore = data.optLong("olderBefore", 0);
+        olderMessagesButton.setVisibility(olderMessagesBefore > 0 ? View.VISIBLE : View.GONE);
         myRole = mem.optString("role", "member");
         amCreator = mem.optBoolean("isCreator");
         myDisplayName = mem.optString("displayName", myDisplayName);
@@ -2262,10 +2352,10 @@ public final class MainActivity extends Activity {
 
     private void send() {
         if (sending || roomId == null) return;
-        String text = value(composer);
+        String draft = composer.getText().toString();
+        String text = draft.trim();
         if (text.isEmpty()) return;
         String code = roomId, key = roomAdminKey;
-        int version = viewVersion;
         long rId = replyToId;
         EditText activeComposer = composer;
         sending = true;
@@ -2286,14 +2376,17 @@ public final class MainActivity extends Activity {
             try {
                 JSONObject response = api.request("POST", "rooms/" + code + "/messages", body, key);
                 main.post(() -> {
-                    if (destroyed || version != viewVersion || !code.equals(roomId)) return;
+                    if (destroyed || activeComposer != composer || !code.equals(roomId)) return;
                     sending = false;
                     if (pendingSendView != null) messages.removeView(pendingSendView);
                     pendingSendView = null;
-                    if (value(activeComposer).equals(text)) activeComposer.setText("");
-                    clearReply();
+                    if (draft.contentEquals(activeComposer.getText()) && replyToId == rId) {
+                        activeComposer.setText("");
+                        clearReply();
+                    }
                     sendButton.setEnabled(true);
                     messageMutationVersion++;
+                    if (!appUnlocked) return;
                     JSONObject confirmed = response.optJSONObject("message");
                     if (confirmed != null && currentThread != null) {
                         JSONArray items = currentThread.optJSONArray("messages");
@@ -2308,7 +2401,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception error) {
                 main.post(() -> {
-                    if (destroyed || version != viewVersion || !code.equals(roomId)) return;
+                    if (destroyed || activeComposer != composer || !code.equals(roomId)) return;
                     sending = false;
                     if (pendingSendView != null) messages.removeView(pendingSendView);
                     pendingSendView = null;
@@ -2321,7 +2414,7 @@ public final class MainActivity extends Activity {
 
     private void showSettings() {
         simpleScreen("Settings", signedInAccount ? "@" + username + " · Permanent username" : "Guest mode");
-        showingAccountForm = true;
+        screenBack = this::showRooms;
 
         // Profile summary header (WhatsApp-style)
         LinearLayout profileRow = row();
@@ -2499,8 +2592,8 @@ public final class MainActivity extends Activity {
                 .setTitle("Account")
                 .setMessage("Sign in to keep your username across devices, or create a new account.")
                 .setNeutralButton("Cancel", null)
-                .setNegativeButton("Sign up", (d, w) -> { authFromSettings = true; showAuth(true); })
-                .setPositiveButton("Sign in", (d, w) -> { authFromSettings = true; showAuth(false); })
+                .setNegativeButton("Sign up", (d, w) -> showAuth(true, this::showSettings))
+                .setPositiveButton("Sign in", (d, w) -> showAuth(false, this::showSettings))
                 .show();
         }
     }
@@ -3102,7 +3195,7 @@ public final class MainActivity extends Activity {
     private void simpleScreen(String title, String detail) {
         roomsVisible=false;
         viewVersion++;
-        showingAccountForm = false;
+        screenBack = null;
         hideKeyboard();
 
         LinearLayout page = column();
@@ -3325,17 +3418,22 @@ public final class MainActivity extends Activity {
                 JSONObject data = request.execute();
                 main.post(() -> {
                     busy = false;
-                    if (destroyed || viewVersion != version) return;
+                    if (destroyed || viewVersion != version) {
+                        openPendingNotificationRoom();
+                        return;
+                    }
                     if (status != null) {
                         status.setText("");
                         status.setVisibility(View.GONE);
                     }
                     success.accept(data);
+                    openPendingNotificationRoom();
                 });
             } catch (Exception error) {
                 main.post(() -> {
                     busy = false;
                     if (!destroyed && viewVersion == version) failure.accept(error);
+                    openPendingNotificationRoom();
                 });
             }
         });
