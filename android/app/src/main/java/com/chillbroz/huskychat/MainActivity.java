@@ -2339,6 +2339,10 @@ public final class MainActivity extends Activity {
             (notifOn ? "Message alerts on" : "Message alerts muted") + " · Tap to change sound",
             this::showNotificationsDialog));
 
+        root.addView(settingsRow("❔", "Help & FAQ",
+            "Room expiry, invites and support",
+            this::showHelpFaq));
+
         root.addView(settingsRow("🔄", "Updates",
             "Current v" + BuildConfig.VERSION_NAME + " · Check GitHub releases",
             () -> checkForUpdates(false)));
@@ -2355,6 +2359,38 @@ public final class MainActivity extends Activity {
 
         root.addView(space(14));
         root.addView(waButton("Back to chats", true, () -> { if (!busy) showRooms(); }));
+    }
+
+    private void showHelpFaq() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = column();
+        content.setPadding(dp(20), dp(12), dp(20), dp(14));
+        scroll.addView(content);
+
+        addFaq(content, "How do I create or join a room?",
+            "Tap + on the Rooms screen to create a room. Tap Join to enter a room code, or open a Husky invite link.");
+        addFaq(content, "How long does a room last?",
+            "Choose an expiry from 1 minute to 30 days. Android starts with 24 hours. The same limits apply when you are signed in.");
+        addFaq(content, "Can I extend a room?",
+            "A room admin can open Room settings before the room expires and reset the timer to up to 30 days from when they save.");
+        addFaq(content, "How do I invite someone?",
+            "Open the room menu and choose Share invite.");
+        addFaq(content, "How do I mute a room?",
+            "Touch and hold the room in the room list, then choose Mute notifications.");
+
+        new AlertDialog.Builder(this).setTitle("Help & FAQ").setView(scroll)
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Email support", (dialog, which) -> openSupportEmail("Husky support request", ""))
+            .show();
+    }
+
+    private void addFaq(LinearLayout content, String question, String answer) {
+        TextView heading = label(question, 16, cInk(), true);
+        heading.setAccessibilityHeading(true);
+        content.addView(heading);
+        TextView body = label(answer, 14, cMuted());
+        body.setPadding(0, dp(4), 0, dp(14));
+        content.addView(body);
     }
 
     private LinearLayout settingsRow(String icon, String title, String subtitle, Runnable onClick) {
