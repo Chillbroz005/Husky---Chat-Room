@@ -36,6 +36,6 @@ Set the repository variable HUSKY_PLAY_INTERNAL_ENABLED to true. Set HUSKY_BACKE
 
 ## Device verification
 
-Sign in or register, create a room, share the invite, and join from a second client. Verify that received text cannot be selected, that screenshots and media projection omit the app, and that Android Overview hides the conversation. The browser uses its existing web controls.
+Sign in or register, create a room, share the invite, and join from a second client. Verify on a physical device that received text cannot be selected, that screenshots and screen sharing omit open chats and their dialogs, and that Android Overview hides the conversation. Then return to Rooms and verify screenshots work there and in Settings and the welcome screen.
 
 Open **Settings → Privacy and safety** to review the bundled policies. Message actions include reporting to Husky Support and blocking on the phone. Verify that public policy links, support intake, and manual deletion fulfilment work before distribution. See the [launch compliance notes](COMPLIANCE.md).

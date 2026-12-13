@@ -248,10 +248,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (!isEmulator()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         policies = new PolicyDocuments(this);
         if (Build.VERSION.SDK_INT >= 33) {
-            if (!isEmulator()) setRecentsScreenshotEnabled(false);
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
         }
@@ -329,7 +327,7 @@ public final class MainActivity extends Activity {
             return;
         }
         EditText draft = composer;
-        new AlertDialog.Builder(this)
+        roomAwareDialog()
             .setTitle("Replace your draft?")
             .setMessage("You already have an unsent message in this room.")
             .setNegativeButton("Keep draft", null)
@@ -513,7 +511,7 @@ public final class MainActivity extends Activity {
         webAndPrivacy.addView(waButton("Open Husky on the web", false, () -> openInBrowser(api.host() + "/")),
             new LinearLayout.LayoutParams(-2, -2));
         webAndPrivacy.addView(space(8));
-        TextView screenshotNotice = label("Screenshots are blocked in the Android app to protect chat privacy.", 14, cMuted());
+        TextView screenshotNotice = label("Screenshots are blocked inside chat rooms to protect conversations.", 14, cMuted());
         screenshotNotice.setGravity(Gravity.CENTER);
         webAndPrivacy.addView(screenshotNotice);
         root.addView(webAndPrivacy, new LinearLayout.LayoutParams(-1, -2, 1));
@@ -889,6 +887,7 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(cHome());
         getWindow().getDecorView().setSystemUiVisibility(isDarkMode() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         setContentView(frame);
+        setChatCaptureProtected(false);
         frame.requestApplyInsets();
         if (!openPendingNotificationRoom()) {
             if (cachedRooms.length() > 0) renderRoomsList();
@@ -1074,7 +1073,7 @@ public final class MainActivity extends Activity {
         String code=room.optString("id");
         boolean pinned=RoomState.pinned(this,code),muted=RoomState.muted(this,code),archived=archivedRooms().contains(code);
         String[] choices={pinned?"Unpin room":"Pin room",muted?"Unmute notifications":"Mute notifications",RoomState.mentions(this,code)?"Turn off mention alerts while muted":"Notify for mentions while muted",archived?"Unarchive room":"Archive room"};
-        new AlertDialog.Builder(this).setTitle(room.optString("name","Room")).setItems(choices,(dialog,which)->{
+        roomAwareDialog().setTitle(room.optString("name","Room")).setItems(choices,(dialog,which)->{
             switch(which){
                 case 0 -> {RoomState.pin(this,code,!pinned);renderRoomsList();}
                 case 1 -> {if(muted){RoomState.mute(this,code,0);renderRoomsList();}else showMuteRoom(code);}
@@ -1086,7 +1085,7 @@ public final class MainActivity extends Activity {
 
     private void showMuteRoom(String code) {
         String[] choices={"1 hour","8 hours","Until I unmute"};
-        new AlertDialog.Builder(this).setTitle("Mute notifications").setItems(choices,(dialog,which)->{
+        roomAwareDialog().setTitle("Mute notifications").setItems(choices,(dialog,which)->{
             long until=which==2?Long.MAX_VALUE:System.currentTimeMillis()+(which==0?3600000L:28800000L);
             RoomState.mute(this,code,until);renderRoomsList();
         }).setNegativeButton("Cancel",null).show();
@@ -1112,7 +1111,7 @@ public final class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = roomAwareDialog()
             .setTitle("New chat room")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
@@ -1143,7 +1142,7 @@ public final class MainActivity extends Activity {
                 roomAdminKey = generatedKey;
                 enterRoom(data, true);
                 if (!generatedKey.isEmpty()) {
-                    new AlertDialog.Builder(this)
+                    roomAwareDialog()
                         .setTitle("Admin password")
                         .setMessage("Save this admin key to log in as ADMIN from any device:\n\n" + generatedKey)
                         .setPositiveButton("Copy", (d, w) -> copyText("Admin password", generatedKey))
@@ -1152,7 +1151,7 @@ public final class MainActivity extends Activity {
                 }
             }, error -> {
                 if (error instanceof HuskyApi.ApiException apiError && "guest_room_limit".equals(apiError.code)) {
-                    new AlertDialog.Builder(this)
+                    roomAwareDialog()
                         .setTitle("Guest room limit")
                         .setMessage(apiError.getMessage())
                         .setPositiveButton("Sign up", (d, w) -> showRoomLimitAuth(true))
@@ -1233,7 +1232,7 @@ public final class MainActivity extends Activity {
         form.addView(nameField);
         form.addView(passField);
 
-        new AlertDialog.Builder(this)
+        roomAwareDialog()
             .setTitle("Join room")
             .setView(form)
             .setNegativeButton("Cancel", null)
@@ -1474,6 +1473,7 @@ public final class MainActivity extends Activity {
         page.addView(pickerDrawer, new LinearLayout.LayoutParams(-1, dp(250)));
 
         applyEdgeToEdgeInsets(page, topBar, 14, 8, 14, 8);
+        setChatCaptureProtected(true);
         setContentView(page);
         page.setAlpha(0f);
         page.setTranslationX(dp(24));
@@ -1760,7 +1760,7 @@ public final class MainActivity extends Activity {
             text.setMovementMethod(LinkMovementMethod.getInstance());
             ScrollView scroll = new ScrollView(this);
             scroll.addView(text);
-            AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            AlertDialog.Builder dialog = roomAwareDialog()
                 .setTitle("Older messages").setView(scroll).setNegativeButton("Close", null);
             long next = data.optLong("olderBefore", 0);
             if (next > 0) dialog.setPositiveButton("Load earlier", (d, w) -> showOlderMessages(next));
@@ -2066,7 +2066,7 @@ public final class MainActivity extends Activity {
         LinearLayout reactBar = row();
         reactBar.setGravity(Gravity.CENTER_HORIZONTAL);
         reactBar.setPadding(dp(12), dp(14), dp(12), dp(14));
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(reactBar).create();
+        AlertDialog dialog = roomAwareDialog().setView(reactBar).create();
         for (String emoji : REACTIONS) {
             TextView btn = new TextView(this);
             btn.setText(emoji);
@@ -2090,7 +2090,7 @@ public final class MainActivity extends Activity {
         LinearLayout sheet = column();
         sheet.setPadding(dp(16), dp(10), dp(16), dp(8));
 
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Message options").setView(sheet)
+        AlertDialog dialog = roomAwareDialog().setTitle("Message options").setView(sheet)
             .setNegativeButton("Close", null).create();
 
         if (mine && "text".equals(message.optString("kind", "text"))) {
@@ -2140,7 +2140,7 @@ public final class MainActivity extends Activity {
         LinearLayout box = column();
         box.setPadding(dp(16), dp(8), dp(16), dp(4));
         box.addView(input);
-        new AlertDialog.Builder(this)
+        roomAwareDialog()
             .setTitle("Edit message")
             .setView(box)
             .setNegativeButton("Cancel", null)
@@ -2188,7 +2188,7 @@ public final class MainActivity extends Activity {
         LinearLayout box = column();
         box.setPadding(dp(16), dp(8), dp(16), dp(4));
         box.addView(input);
-        new AlertDialog.Builder(this)
+        roomAwareDialog()
             .setTitle("Edit username")
             .setView(box)
             .setNegativeButton("Cancel", null)
@@ -2219,7 +2219,7 @@ public final class MainActivity extends Activity {
         list.setPadding(dp(14), dp(8), dp(14), dp(8));
         scroll.addView(list);
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = roomAwareDialog()
             .setTitle("People here (" + membersArr.length() + ")")
             .setView(scroll)
             .setNegativeButton("Close", null)
@@ -2261,7 +2261,7 @@ public final class MainActivity extends Activity {
     private void showMemberModerationDialog(String targetId, String name, boolean muted, boolean isTargetAdmin, boolean isTargetCreator) {
         LinearLayout actions = column();
         actions.setPadding(dp(16), dp(8), dp(16), dp(4));
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = roomAwareDialog()
             .setTitle("Moderate " + name)
             .setView(actions)
             .setNegativeButton("Cancel", null)
@@ -2281,7 +2281,7 @@ public final class MainActivity extends Activity {
                         d -> { toast(name + " demoted."); refreshChat(); }, this::showErrorToast);
                 } else {
                     run(() -> api.request("POST", "rooms/" + roomId + "/admins", json("targetId", targetId), roomAdminKey),
-                        res -> new AlertDialog.Builder(this)
+                        res -> roomAwareDialog()
                             .setTitle("Admin key for " + name)
                             .setMessage("Share this admin password privately:\n\n" + res.optString("adminKey"))
                             .setPositiveButton("Copy", (d2, w2) -> copyText("Admin password", res.optString("adminKey")))
@@ -2310,7 +2310,7 @@ public final class MainActivity extends Activity {
             + "\nAccess: " + (room != null && room.optBoolean("hasPassword") ? "Password protected" : "Open room")
             + (desc.isEmpty() ? "" : "\n\nDescription:\n" + desc)
             + (rules.isEmpty() ? "" : "\n\nRules:\n" + rules);
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
+        AlertDialog.Builder b = roomAwareDialog()
             .setTitle(title)
             .setMessage(msg)
             .setPositiveButton("Copy code", (d, w) -> copyText("Room code", roomId))
@@ -2357,13 +2357,13 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+        AlertDialog.Builder builder = roomAwareDialog()
             .setTitle("Room settings")
             .setView(scroll)
             .setNegativeButton("Close", null)
             .setPositiveButton("Save", null);
         if (amCreator) {
-            builder.setNeutralButton("Delete room", (d, w) -> new AlertDialog.Builder(this)
+            builder.setNeutralButton("Delete room", (d, w) -> roomAwareDialog()
                 .setTitle("Delete room permanently?")
                 .setMessage("All messages and members will be removed.")
                 .setNegativeButton("Cancel", null)
@@ -2553,7 +2553,7 @@ public final class MainActivity extends Activity {
 
         root.addView(settingsRow("ℹ️", "About Husky",
             "Version " + BuildConfig.VERSION_NAME + " · Temporary private chats",
-            () -> new AlertDialog.Builder(this).setTitle("Husky")
+            () -> roomAwareDialog().setTitle("Husky")
                 .setMessage("Version " + BuildConfig.VERSION_NAME + "\nTemporary, private group chats.")
                 .setPositiveButton("Close", null).show()));
 
@@ -2578,7 +2578,7 @@ public final class MainActivity extends Activity {
         addFaq(content, "How do I mute a room?",
             "Touch and hold the room in the room list, then choose Mute notifications.");
 
-        new AlertDialog.Builder(this).setTitle("Help & FAQ").setView(scroll)
+        roomAwareDialog().setTitle("Help & FAQ").setView(scroll)
             .setNegativeButton("Close", null)
             .setPositiveButton("Email support", (dialog, which) -> openSupportEmail("Husky support request", ""))
             .show();
@@ -2615,7 +2615,7 @@ public final class MainActivity extends Activity {
         LinearLayout options = column();
         options.setPadding(dp(16), dp(8), dp(16), dp(8));
         scroll.addView(options);
-        AlertDialog picker = new AlertDialog.Builder(this)
+        AlertDialog picker = roomAwareDialog()
             .setTitle("Choose Husky logo")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
@@ -2657,14 +2657,14 @@ public final class MainActivity extends Activity {
 
     private void showAccountQuickDialog() {
         if (signedInAccount) {
-            new AlertDialog.Builder(this)
+            roomAwareDialog()
                 .setTitle("Account")
                 .setMessage("Signed in as @" + username + "\nYour username is kept across devices.")
                 .setNegativeButton("Close", null)
                 .setPositiveButton("Sign out", (d, w) -> signOut())
                 .show();
         } else {
-            new AlertDialog.Builder(this)
+            roomAwareDialog()
                 .setTitle("Account")
                 .setMessage("Sign in to keep your username across devices, or create a new account.")
                 .setNeutralButton("Cancel", null)
@@ -2679,7 +2679,7 @@ public final class MainActivity extends Activity {
         int checked = "light".equals(current) ? 1 : ("system".equals(current) ? 2 : 0);
         String[] options = {"Dark (WhatsApp)", "Light", "Follow system"};
         String[] values = {"dark", "light", "system"};
-        new AlertDialog.Builder(this)
+        roomAwareDialog()
             .setTitle("App theme")
             .setSingleChoiceItems(options, checked, (d, which) -> {
                 getPreferences(MODE_PRIVATE).edit().putString("theme_mode", values[which]).apply();
@@ -2741,7 +2741,7 @@ public final class MainActivity extends Activity {
             postSystemNotification("Husky notification test", "Message previews and the selected sound are ready to test.");
             toast("Test sent. Check your notification shade.");
         }));
-        new AlertDialog.Builder(this)
+        roomAwareDialog()
             .setTitle("Notifications")
             .setView(box)
             .setPositiveButton("Done", (d, w) -> showSettings())
@@ -2752,7 +2752,7 @@ public final class MainActivity extends Activity {
         LinearLayout box = column();
         box.setPadding(dp(18), dp(10), dp(18), dp(6));
         boolean enabled = isAppLockEnabled();
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = roomAwareDialog()
             .setTitle("App Lock & Privacy")
             .setView(box)
             .setNegativeButton("Close", null)
@@ -2796,7 +2796,7 @@ public final class MainActivity extends Activity {
         box.addView(space(10));
         box.addView(label("Confirm 4-digit PIN", 14, cMuted()));
         EditText[] confirmation = createPinBoxes(box);
-        AlertDialog setup = new AlertDialog.Builder(this)
+        AlertDialog setup = roomAwareDialog()
             .setTitle("Set 4-digit App Lock PIN")
             .setView(box)
             .setNegativeButton("Cancel", null)
@@ -3075,7 +3075,7 @@ public final class MainActivity extends Activity {
         links.setPadding(dp(18), dp(8), dp(18), dp(12));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(links);
-        AlertDialog menu = new AlertDialog.Builder(this).setTitle("Privacy and safety")
+        AlertDialog menu = roomAwareDialog().setTitle("Privacy and safety")
             .setView(scroll).setNegativeButton("Close", null).create();
         for (PolicyDocuments.Page page : PolicyDocuments.Page.values()) {
             links.addView(waButton(page.label, false, () -> showPolicy(page)));
@@ -3083,7 +3083,7 @@ public final class MainActivity extends Activity {
         }
         if (!blockedSenders().isEmpty()) {
             links.addView(waButton("Clear blocked senders on this phone", false, () ->
-                new AlertDialog.Builder(this).setTitle("Unblock all senders?")
+                roomAwareDialog().setTitle("Unblock all senders?")
                     .setMessage("Their messages can appear in chat again on this phone.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Unblock all", (dialog, which) -> {
@@ -3101,7 +3101,7 @@ public final class MainActivity extends Activity {
         text.setPadding(dp(20), dp(12), dp(20), dp(14));
         scroll.addView(text);
         String action = page == PolicyDocuments.Page.DELETION ? "Email deletion request" : "Email support";
-        AlertDialog policy = new AlertDialog.Builder(this).setTitle(page.label).setView(scroll)
+        AlertDialog policy = roomAwareDialog().setTitle(page.label).setView(scroll)
             .setNegativeButton("Close", null).setPositiveButton(action, (dialog, which) -> {
                 String details = page == PolicyDocuments.Page.DELETION && !username.isBlank()
                     ? "Husky username: @" + username + "\n\nPlease delete my Husky account and associated data."
@@ -3138,7 +3138,7 @@ public final class MainActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, link));
         } catch (ActivityNotFoundException error) {
-            new AlertDialog.Builder(this).setTitle("Open in a browser").setMessage(target)
+            roomAwareDialog().setTitle("Open in a browser").setMessage(target)
                 .setPositiveButton("Close", null).show();
         }
     }
@@ -3149,7 +3149,7 @@ public final class MainActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_SENDTO, email));
         } catch (ActivityNotFoundException error) {
-            new AlertDialog.Builder(this).setTitle(policies.supportName())
+            roomAwareDialog().setTitle(policies.supportName())
                 .setMessage("Email " + policies.supportEmail() + ".\nSubject: " + subject)
                 .setPositiveButton("Close", null).show();
         }
@@ -3210,7 +3210,7 @@ public final class MainActivity extends Activity {
                         }
                         long daysElapsed = (System.currentTimeMillis() - seenAt) / 86400000L;
                         boolean force = daysElapsed >= 7;
-                        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                        AlertDialog.Builder b = roomAwareDialog()
                             .setTitle(force ? "Update required (" + tag + ")" : "Update available (" + tag + ")")
                             .setMessage(force
                                 ? "This version of Husky is over 7 days behind. Please update now to continue."
@@ -3238,7 +3238,7 @@ public final class MainActivity extends Activity {
                 Uri.parse("package:" + getPackageName())));
             return;
         }
-        AlertDialog progress = new AlertDialog.Builder(this)
+        AlertDialog progress = roomAwareDialog()
             .setTitle("Downloading update…")
             .setMessage("Please wait while Husky downloads the latest version.")
             .setCancelable(false)
@@ -3307,6 +3307,24 @@ public final class MainActivity extends Activity {
     // =========================================================================
     // UI HELPERS
     // =========================================================================
+    private void setChatCaptureProtected(boolean inRoom) {
+        if (isEmulator()) return;
+        if (inRoom) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!inRoom);
+    }
+
+    private AlertDialog.Builder roomAwareDialog() {
+        if (roomId == null || isEmulator()) return new AlertDialog.Builder(this);
+        return new AlertDialog.Builder(this) {
+            @Override public AlertDialog create() {
+                AlertDialog dialog = super.create();
+                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                return dialog;
+            }
+        };
+    }
+
     private void applyEdgeToEdgeInsets(View outer, View topBar, int padL, int padT, int padR, int padB) {
         getWindow().getDecorView().setSystemUiVisibility(0);
         getWindow().setStatusBarColor(cBar());
@@ -3352,6 +3370,7 @@ public final class MainActivity extends Activity {
 
         applyEdgeToEdgeInsets(page, header, 18, 14, 18, 14);
         setContentView(page);
+        setChatCaptureProtected(roomId != null);
         page.requestApplyInsets();
     }
 
