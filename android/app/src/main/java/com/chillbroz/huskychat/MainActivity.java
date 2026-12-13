@@ -506,7 +506,17 @@ public final class MainActivity extends Activity {
         intro.addView(space(8));
         intro.addView(label("Share an invite link or room code and chat in real time. Rooms expire on a timer you choose.", 15, cMuted()));
         root.addView(intro);
-        root.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+
+        LinearLayout webAndPrivacy = column();
+        webAndPrivacy.setGravity(Gravity.CENTER);
+        webAndPrivacy.setPadding(dp(18), dp(8), dp(18), dp(16));
+        webAndPrivacy.addView(waButton("Open Husky on the web", false, () -> openInBrowser(api.host() + "/")),
+            new LinearLayout.LayoutParams(-2, -2));
+        webAndPrivacy.addView(space(8));
+        TextView screenshotNotice = label("Screenshots are blocked in the Android app to protect chat privacy.", 14, cMuted());
+        screenshotNotice.setGravity(Gravity.CENTER);
+        webAndPrivacy.addView(screenshotNotice);
+        root.addView(webAndPrivacy, new LinearLayout.LayoutParams(-1, -2, 1));
 
         LinearLayout card = column();
         card.setBackground(shape(cCard(), 16));
