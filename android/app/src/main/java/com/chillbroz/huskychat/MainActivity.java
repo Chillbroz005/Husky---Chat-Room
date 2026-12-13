@@ -31,10 +31,14 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
+import android.text.style.CharacterStyle;
 import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
 import android.text.util.Linkify;
@@ -76,9 +80,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.text.DateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -135,6 +141,7 @@ public final class MainActivity extends Activity {
     private TextView replyBannerText;
     private ScrollView thread;
     private LinearLayout messages;
+    private RoomSearch roomSearch;
     private EditText composer;
     private Button sendButton;
 
@@ -431,6 +438,10 @@ public final class MainActivity extends Activity {
             if (!moveTaskToBack(false)) finish();
             return;
         }
+        if (roomSearch != null) {
+            roomSearch.close();
+            return;
+        }
         if (pickerDrawer != null && pickerDrawer.getVisibility() == View.VISIBLE) {
             pickerDrawer.setVisibility(View.GONE);
             return;
@@ -667,6 +678,7 @@ public final class MainActivity extends Activity {
         }
         getPreferences(MODE_PRIVATE).edit().putString("room_profile",profile).putString("push_account_key",profile).apply();
         HuskyPush.visibleRoom="";
+        roomSearch = null;
         roomId = null;
         roomAdminKey = "";
         myRole = "member";
@@ -1284,6 +1296,7 @@ public final class MainActivity extends Activity {
             myDisplayName = data.optString("creatorName", username);
         }
         rendered = "";
+        roomSearch = null;
         messageViews.clear();
         messageViewKeys.clear();
         pendingSendView = null;
@@ -1368,7 +1381,7 @@ public final class MainActivity extends Activity {
                     case 5 -> openInBrowser(api.host() + "/?room=" + roomId);
                     case 6 -> showRoomSettingsDialog();
                     case 7 -> { busy = false; leaveRoom(true); }
-                    case 8 -> showMessageSearch();
+                    case 8 -> showMessageSearch(topBar, chatHeader);
                 }
                 return true;
             });
@@ -1733,47 +1746,186 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void showMessageSearch() {
-        JSONArray entries = currentThread == null ? null : currentThread.optJSONArray("messages");
-        Set<String> blocked = blockedSenders();
-        LinearLayout content = column();
-        content.setPadding(dp(18), dp(8), dp(18), dp(8));
-        EditText query = field("Search loaded messages", InputType.TYPE_CLASS_TEXT, 255);
-        content.addView(query);
+    private void showMessageSearch(LinearLayout topBar, View chatHeader) {
+        roomSearch = new RoomSearch(topBar, chatHeader);
+        roomSearch.open();
+    }
 
-        TextView results = label("", 15, cInk());
-        results.setPadding(0, dp(8), 0, 0);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(results);
-        content.addView(scroll, new LinearLayout.LayoutParams(-1, dp(180)));
+    private record SearchableMessage(long id, String sender, TextView senderView, TextView bodyView) {}
 
-        query.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                String term = s.toString().trim().toLowerCase(Locale.ROOT);
-                if (term.isEmpty()) {
-                    results.setText("");
-                    return;
+    private static final class SearchHighlight extends CharacterStyle {
+        private final boolean selected;
+
+        SearchHighlight(boolean selected) {
+            this.selected = selected;
+        }
+
+        @Override public void updateDrawState(TextPaint paint) {
+            paint.bgColor = selected ? 0xffffad52 : 0xffffdb80;
+            paint.setColor(0xff242017);
+        }
+    }
+
+    private final class RoomSearch {
+        private final LinearLayout topBar;
+        private final View chatHeader;
+        private final LinearLayout bar = column();
+        private final EditText query = field("Search messages", InputType.TYPE_CLASS_TEXT, 255);
+        private final TextView resultCount = label("", 12, cHeaderSub());
+        private final TextView previous = action("↑", "Previous match", () -> move(-1));
+        private final TextView next = action("↓", "Next match", () -> move(1));
+        private final List<View> matches = new ArrayList<>();
+        private Pattern pattern;
+        private int selected = -1;
+
+        RoomSearch(LinearLayout topBar, View chatHeader) {
+            this.topBar = topBar;
+            this.chatHeader = chatHeader;
+
+            LinearLayout controls = row();
+            controls.addView(action("✕", "Close search", this::close));
+            query.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            controls.addView(query, new LinearLayout.LayoutParams(0, -2, 1));
+            controls.addView(previous);
+            controls.addView(next);
+            bar.addView(controls);
+            resultCount.setPadding(dp(48), 0, 0, dp(2));
+            resultCount.setVisibility(View.GONE);
+            resultCount.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            bar.addView(resultCount);
+
+            query.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    String term = s.toString().trim();
+                    pattern = term.isEmpty() ? null
+                        : Pattern.compile(Pattern.quote(term), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+                    refresh(true);
                 }
-                StringBuilder matches = new StringBuilder();
-                for (int i = 0; entries != null && i < entries.length(); i++) {
-                    JSONObject message = entries.optJSONObject(i);
-                    if (message == null || "event".equals(message.optString("kind"))) continue;
-                    if (!message.optBoolean("isMine") && blocked.contains(message.optString("senderId"))) continue;
-                    String name = message.optString("displayName");
-                    String body = message.optString("text");
-                    if (!name.toLowerCase(Locale.ROOT).contains(term)
-                        && !body.toLowerCase(Locale.ROOT).contains(term)) continue;
-                    if (matches.length() > 0) matches.append("\n\n");
-                    matches.append(name).append('\n').append(body.isEmpty() ? "GIF or sticker" : body);
+                @Override public void afterTextChanged(Editable s) {}
+            });
+            query.setOnEditorActionListener((view, actionId, event) -> {
+                if (actionId != EditorInfo.IME_ACTION_SEARCH) return false;
+                hideKeyboard();
+                jumpToSelection();
+                return true;
+            });
+        }
+
+        private TextView action(String icon, String description, Runnable onClick) {
+            TextView button = label(icon, 22, WHITE, true);
+            button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+            button.setGravity(Gravity.CENTER);
+            button.setContentDescription(description);
+            button.setOnClickListener(view -> onClick.run());
+            return button;
+        }
+
+        void open() {
+            if (pickerDrawer != null) pickerDrawer.setVisibility(View.GONE);
+            chatHeader.setVisibility(View.GONE);
+            topBar.addView(bar);
+            updateControls();
+            query.requestFocus();
+            query.post(() -> {
+                if (roomSearch == this && appUnlocked && query.hasFocus()) {
+                    getSystemService(InputMethodManager.class).showSoftInput(query, InputMethodManager.SHOW_IMPLICIT);
                 }
-                results.setText(matches.length() == 0 ? "No matching messages." : matches.toString());
-                scroll.scrollTo(0, 0);
+            });
+        }
+
+        void close() {
+            if (query.hasFocus()) hideKeyboard();
+            pattern = null;
+            refresh(false);
+            topBar.removeView(bar);
+            chatHeader.setVisibility(View.VISIBLE);
+            roomSearch = null;
+        }
+
+        void refresh(boolean jump) {
+            long selectedId = !jump && selected >= 0 ? message(matches.get(selected)).id() : 0;
+            matches.clear();
+            selected = -1;
+            for (int index = 0; index < messages.getChildCount(); index++) {
+                View bubble = messages.getChildAt(index);
+                if (!(bubble.getTag() instanceof SearchableMessage entry)) continue;
+                highlight(entry.senderView(), false);
+                highlight(entry.bodyView(), false);
+                if (pattern == null || !(pattern.matcher(entry.sender()).find()
+                    || entry.bodyView() != null && pattern.matcher(entry.bodyView().getText()).find())) continue;
+                if (entry.id() == selectedId) selected = matches.size();
+                matches.add(bubble);
             }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-        roomAwareDialog().setTitle("Search messages").setView(content)
-            .setNegativeButton("Close", null).show();
+            if (selected < 0) selected = matches.size() - 1;
+            highlightSelection(true);
+            updateControls();
+            if (jump || selectedId == 0) jumpToSelection();
+        }
+
+        private SearchableMessage message(View bubble) {
+            return (SearchableMessage) bubble.getTag();
+        }
+
+        private void highlightSelection(boolean active) {
+            if (selected < 0) return;
+            SearchableMessage entry = message(matches.get(selected));
+            highlight(entry.senderView(), active);
+            highlight(entry.bodyView(), active);
+        }
+
+        private void highlight(TextView view, boolean active) {
+            if (view == null) return;
+            CharSequence text = view.getText();
+            Matcher matcher = pattern == null ? null : pattern.matcher(text);
+            boolean found = matcher != null && matcher.find();
+            SearchHighlight[] oldSpans = text instanceof Spanned spans
+                ? spans.getSpans(0, text.length(), SearchHighlight.class) : null;
+            if (!found && (oldSpans == null || oldSpans.length == 0)) return;
+            SpannableString updated = new SpannableString(text);
+            if (oldSpans != null) {
+                for (SearchHighlight span : oldSpans) updated.removeSpan(span);
+            }
+            if (found) {
+                do {
+                    updated.setSpan(new SearchHighlight(active), matcher.start(), matcher.end(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } while (matcher.find());
+            }
+            view.setText(updated, TextView.BufferType.SPANNABLE);
+        }
+
+        private void move(int offset) {
+            int target = selected + offset;
+            if (selected < 0 || target < 0 || target >= matches.size()) return;
+            highlightSelection(false);
+            selected = target;
+            highlightSelection(true);
+            updateControls();
+            jumpToSelection();
+        }
+
+        private void updateControls() {
+            previous.setEnabled(selected > 0);
+            next.setEnabled(selected >= 0 && selected + 1 < matches.size());
+            previous.setAlpha(previous.isEnabled() ? 1f : 0.45f);
+            next.setAlpha(next.isEnabled() ? 1f : 0.45f);
+            resultCount.setVisibility(pattern == null ? View.GONE : View.VISIBLE);
+            resultCount.setText(selected < 0 ? "No matches in loaded messages"
+                : (selected + 1) + " / " + matches.size());
+        }
+
+        private void jumpToSelection() {
+            if (selected < 0) return;
+            View bubble = matches.get(selected);
+            ScrollView scroller = thread;
+            scroller.post(() -> {
+                if (roomSearch == this && appUnlocked && selected >= 0
+                    && matches.get(selected) == bubble && bubble.getParent() == messages) {
+                    scroller.smoothScrollTo(0, Math.max(0, bubble.getTop() - dp(12)));
+                }
+            });
+        }
     }
 
     private void showOlderMessages(long before) {
@@ -1954,11 +2106,12 @@ public final class MainActivity extends Activity {
                 bubble.setPadding(dp(11), dp(7), dp(11), dp(6));
                 bubble.setLayoutParams(bubbleLayout(mine));
 
+                String sender = message.optString("displayName", "Member");
+                TextView senderView = null;
                 if (!mine) {
-                    String senderLabel = message.optString("displayName", "Member")
-                        + ("admin".equals(message.optString("role")) ? " · ADMIN" : "");
-                    int nameColor = cAccent();
-                    bubble.addView(label(senderLabel, 12, nameColor, true));
+                    String senderLabel = sender + ("admin".equals(message.optString("role")) ? " · ADMIN" : "");
+                    senderView = label(senderLabel, 12, cAccent(), true);
+                    bubble.addView(senderView);
                 }
 
                 long rId = message.optLong("replyToId");
@@ -1974,6 +2127,7 @@ public final class MainActivity extends Activity {
                     bubble.addView(space(3));
                 }
 
+                TextView bodyView = null;
                 if ("gif".equals(kind)) {
                     String gifUrl = message.optString("gifUrl", "");
                     if (gifUrl.startsWith("https://")) {
@@ -1985,14 +2139,18 @@ public final class MainActivity extends Activity {
                         MediaLoader.load(img, gifUrl);
                     }
                     String caption = message.optString("text", "");
-                    if (!caption.isEmpty()) bubble.addView(label(caption, 14, cInk()));
+                    if (!caption.isEmpty()) {
+                        bodyView = label(caption, 14, cInk());
+                        bubble.addView(bodyView);
+                    }
                 } else {
-                    TextView msgTv = label(message.optString("text"), 15, cInk());
-                    Linkify.addLinks(msgTv, Linkify.WEB_URLS);
-                    msgTv.setLinkTextColor(cLink());
-                    msgTv.setMovementMethod(LinkMovementMethod.getInstance());
-                    bubble.addView(msgTv);
+                    bodyView = label(message.optString("text"), 15, cInk());
+                    Linkify.addLinks(bodyView, Linkify.WEB_URLS);
+                    bodyView.setLinkTextColor(cLink());
+                    bodyView.setMovementMethod(LinkMovementMethod.getInstance());
+                    bubble.addView(bodyView);
                 }
+                bubble.setTag(new SearchableMessage(messageId, sender, senderView, bodyView));
 
                 JSONArray reactions = message.optJSONArray("reactions");
                 if (reactions != null && reactions.length() > 0) {
@@ -2026,10 +2184,15 @@ public final class MainActivity extends Activity {
             }
         }
         if (pendingSendView != null) placeMessageView(pendingSendView, messages.getChildCount());
-        thread.post(() -> {
-            if (nearBottom) thread.fullScroll(View.FOCUS_DOWN);
-            else thread.scrollTo(0, scrollPosition);
-        });
+        if (roomSearch != null) {
+            if (roomSearch.pattern != null) roomSearch.refresh(false);
+        } else {
+            thread.post(() -> {
+                if (roomSearch != null) return;
+                if (nearBottom) thread.fullScroll(View.FOCUS_DOWN);
+                else thread.scrollTo(0, scrollPosition);
+            });
+        }
     }
 
     private void placeMessageView(View view, int index) {
