@@ -513,22 +513,27 @@ public final class MainActivity extends Activity {
         card.addView(label("Sign in to keep your username across devices.", 14, cMuted()));
         root.addView(card);
 
-        String terms = "Terms & Community Rules";
-        String privacy = "Privacy Policy";
-        SpannableStringBuilder agreement = new SpannableStringBuilder(
-            "By continuing, you agree to Husky’s " + terms + " and acknowledge the " + privacy + ".");
-        addWelcomePolicyLink(agreement, terms, PolicyDocuments.Page.TERMS);
-        addWelcomePolicyLink(agreement, privacy, PolicyDocuments.Page.PRIVACY);
-        TextView notice = label("", 14, cMuted());
-        notice.setText(agreement);
-        notice.setLinkTextColor(cLink());
-        notice.setMovementMethod(LinkMovementMethod.getInstance());
+        TextView notice = policyAgreementNotice("By continuing");
         notice.setPadding(dp(18), 0, dp(18), 0);
         root.addView(space(14));
         root.addView(notice);
     }
 
-    private void addWelcomePolicyLink(SpannableStringBuilder text, String label, PolicyDocuments.Page policy) {
+    private TextView policyAgreementNotice(String action) {
+        String terms = "Terms & Community Rules";
+        String privacy = "Privacy Policy";
+        SpannableStringBuilder agreement = new SpannableStringBuilder(
+            action + ", you agree to Husky’s " + terms + " and acknowledge the " + privacy + ".");
+        addPolicyLink(agreement, terms, PolicyDocuments.Page.TERMS);
+        addPolicyLink(agreement, privacy, PolicyDocuments.Page.PRIVACY);
+        TextView notice = label("", 14, cMuted());
+        notice.setText(agreement);
+        notice.setLinkTextColor(cLink());
+        notice.setMovementMethod(LinkMovementMethod.getInstance());
+        return notice;
+    }
+
+    private void addPolicyLink(SpannableStringBuilder text, String label, PolicyDocuments.Page policy) {
         int start = text.toString().indexOf(label);
         text.setSpan(new ClickableSpan() {
             @Override public void onClick(View view) {
@@ -540,8 +545,8 @@ public final class MainActivity extends Activity {
     private void continueAsGuest() {
         username = "";
         signedInAccount = false;
-        if (hasGuestAccepted()) showRooms();
-        else showPolicyAcceptance(true);
+        savePolicyAcceptance("");
+        showRooms();
     }
 
     private void showAuth(boolean signup, Runnable back) {
@@ -560,23 +565,8 @@ public final class MainActivity extends Activity {
         EditText password = field("Password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 128);
         card.addView(password);
 
-        if (signup) {
-            String terms = "Terms & Community Rules";
-            String prefix = "By creating an account, you agree to Husky’s ";
-            SpannableStringBuilder agreement = new SpannableStringBuilder(prefix + terms + ".");
-            agreement.setSpan(new ClickableSpan() {
-                @Override public void onClick(View view) {
-                    showPolicy(PolicyDocuments.Page.TERMS);
-                }
-            }, prefix.length(), prefix.length() + terms.length(),
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            TextView notice = label("", 14, cMuted());
-            notice.setText(agreement);
-            notice.setLinkTextColor(cLink());
-            notice.setMovementMethod(LinkMovementMethod.getInstance());
-            card.addView(space(8));
-            card.addView(notice);
-        }
+        card.addView(space(8));
+        card.addView(policyAgreementNotice(signup ? "By creating an account" : "By signing in"));
 
         card.addView(space(12));
         card.addView(waButton(signup ? "Create account" : "Sign in", true, () -> {
@@ -595,7 +585,7 @@ public final class MainActivity extends Activity {
                 JSONObject account = data.optJSONObject("account");
                 if (account == null) status.setText("The server did not return an account.");
                 else {
-                    if (signup) savePolicyAcceptance(account.optString("username"));
+                    savePolicyAcceptance(account.optString("username"));
                     signedIn(account);
                 }
             }, this::showError);
@@ -611,7 +601,7 @@ public final class MainActivity extends Activity {
         signedInAccount = !username.isEmpty();
         if (policies.version().equals(getPreferences(MODE_PRIVATE).getString("terms:" + accountKey(), ""))) {
             showRooms();
-        } else showPolicyAcceptance(false);
+        } else showUpdatedTerms();
     }
 
     private String accountKey() {
@@ -627,38 +617,25 @@ public final class MainActivity extends Activity {
         getPreferences(MODE_PRIVATE).edit().putString(key, policies.version()).apply();
     }
 
-    private CheckBox acceptanceBox() {
-        CheckBox box = new CheckBox(this);
-        box.setText("I accept the terms and community rules.");
-        box.setTextColor(cInk());
-        box.setMinHeight(dp(48));
-        return box;
-    }
-
-    private void showPolicyAcceptance(boolean guestMode) {
-        simpleScreen("Review Husky’s rules", "Read and accept before joining chats");
-        screenBack = guestMode ? this::showAccountOptions : this::signOut;
+    private void showUpdatedTerms() {
+        simpleScreen("Husky", "");
+        screenBack = this::signOut;
         LinearLayout card = column();
         card.setBackground(shape(cCard(), 16));
         card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        card.addView(waButton("Terms & community rules", false, () -> showPolicy(PolicyDocuments.Page.TERMS)));
+        card.addView(label("Review the current terms", 20, cInk(), true));
         card.addView(space(8));
-        card.addView(waButton("Privacy policy", false, () -> showPolicy(PolicyDocuments.Page.PRIVACY)));
-        CheckBox acceptance = acceptanceBox();
-        card.addView(acceptance);
-        card.addView(space(10));
+        card.addView(policyAgreementNotice("By continuing"));
+        card.addView(space(12));
         card.addView(waButton("Agree & continue", true, () -> {
-            if (!acceptance.isChecked()) {
-                status.setText("Accept the terms and community rules to continue.");
-                return;
-            }
-            savePolicyAcceptance(guestMode ? "" : username);
+            savePolicyAcceptance(username);
             showRooms();
         }));
         card.addView(space(8));
-        card.addView(waButton("Back", false, this::navigateBack));
+        card.addView(waButton("Sign out", false, this::signOut));
         root.addView(card);
     }
+
 
     // =========================================================================
     // WHATSAPP-STYLE CHATS LIST (ACTIVE ROOMS)
