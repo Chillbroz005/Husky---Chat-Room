@@ -487,20 +487,30 @@ public final class MainActivity extends Activity {
     private void showAccountOptions() {
         username = "";
         signedInAccount = false;
-        simpleScreen("Husky", "");
+        LinearLayout brand = row();
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_husky);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams logoSize = new LinearLayout.LayoutParams(dp(44), dp(44));
+        logoSize.rightMargin = dp(12);
+        brand.addView(logo, logoSize);
+        TextView title = label("Husky", 32, WHITE, true);
+        title.setAccessibilityHeading(true);
+        brand.addView(title);
+        simpleScreen(brand, "");
+        status.setVisibility(View.GONE);
+
+        LinearLayout intro = column();
+        intro.setPadding(dp(18), dp(18), dp(18), dp(16));
+        intro.addView(label("Start a room. Bring your people.", 20, cInk(), true));
+        intro.addView(space(8));
+        intro.addView(label("Share an invite link or room code and chat in real time. Rooms expire on a timer you choose.", 15, cMuted()));
+        root.addView(intro);
+        root.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
 
         LinearLayout card = column();
         card.setBackground(shape(cCard(), 16));
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        TextView welcome = label("Welcome to Husky", 20, cInk(), true);
-        welcome.setAccessibilityHeading(true);
-        card.addView(welcome);
-        card.addView(space(6));
-        card.addView(label("Start a room. Bring your people.", 24, cInk(), true));
-        card.addView(space(8));
-        card.addView(label("Share an invite link or room code and chat in real time. Rooms expire on a timer you choose.", 15, cMuted()));
-        card.addView(space(18));
-
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
         Button guest = waButton("Continue as Guest", true, this::continueAsGuest);
         guest.setMinHeight(dp(56));
         guest.setTextSize(17);
@@ -3302,6 +3312,10 @@ public final class MainActivity extends Activity {
     }
 
     private void simpleScreen(String title, String detail) {
+        simpleScreen(label(title, 22, WHITE, true), detail);
+    }
+
+    private void simpleScreen(View title, String detail) {
         roomsVisible=false;
         viewVersion++;
         screenBack = null;
@@ -3312,7 +3326,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = column();
         header.setBackgroundColor(cBar());
-        header.addView(label(title, 22, WHITE, true));
+        header.addView(title);
         if (!detail.isEmpty()) header.addView(label(detail, 13, cHeaderSub()));
         page.addView(header);
 
