@@ -2,6 +2,7 @@ package com.chillbroz.huskychat;
 import android.app.*;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -50,6 +51,7 @@ final class HuskyNotifications {
             PendingIntent pi = PendingIntent.getActivity(context, room.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification n = new Notification.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_husky_notification)
+                .setLargeIcon(Icon.createWithResource(context, R.drawable.ic_husky))
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body))
