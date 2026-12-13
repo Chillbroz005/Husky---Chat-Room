@@ -111,20 +111,10 @@ If the API reports that the `DB` binding is missing, verify the exact binding na
 
 Apply migration `0012_retention_archive.sql` to the same D1 database as the production Pages `DB` binding. The triggers capture future message deletions, including room expiry, and registration deletions through the existing verified support process. The default purge deadline is one calendar year from archival. Records removed before the migration are outside this archive.
 
-Deploy [`retention-worker.js`](../retention-worker.js) as a separate Worker using a local Wrangler configuration with the verified production database UUID. This scheduled Worker has no HTTP handler.
+Deploy [`retention-worker.js`](../retention-worker.js) as a separate Worker using [`wrangler.retention.toml`](../wrangler.retention.toml). This scheduled Worker has no HTTP handler and runs daily at midnight IST (`30 18 * * *` in UTC).
 
-```toml
-name = "husky-retention"
-main = "retention-worker.js"
-compatibility_date = "2026-10-12"
-
-[triggers]
-crons = ["19 3 * * *"]
-
-[[d1_databases]]
-binding = "RETENTION_DB"
-database_name = "gather-rooms"
-database_id = "<production D1 UUID>"
+```bash
+npx wrangler deploy --config wrangler.retention.toml
 ```
 
 Use authorised operator access to query `retained_messages` by room code and date or `retained_registrations` by account ID. Keep a restricted case record of each lookup or export. Set `hold_reference` to the case ID for records that must be preserved beyond their deadline. Clear it only when the hold is released. The next purge removes records that are due and have no hold. Check Cron logs and overdue counts after deployment or a failed run.

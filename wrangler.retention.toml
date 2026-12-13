@@ -1,0 +1,14 @@
+name = "husky-retention"
+main = "retention-worker.js"
+compatibility_date = "2026-10-12"
+workers_dev = false
+preview_urls = false
+
+[triggers]
+# Cloudflare cron uses UTC. 18:30 UTC is midnight IST.
+crons = ["30 18 * * *"]
+
+[[d1_databases]]
+binding = "RETENTION_DB"
+database_name = "gather-rooms"
+database_id = "1cd15e8e-6d2d-4ba1-8013-4c2feeafd8aa"
