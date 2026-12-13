@@ -279,9 +279,10 @@ async function leaveRoom(send=true){
 async function saveRoomUsername(generate=false){
   if(!activeRoom)return;
   const id=activeRoom.id,view=roomView;
-  const button=$(generate?'generate-room-name':'save-room-name');
-  if(button.disabled)return;
-  button.disabled=true;
+  const save=$('save-room-name'),suggest=$('generate-room-name');
+  if(save.disabled||suggest.disabled)return;
+  save.disabled=true;
+  suggest.disabled=true;
   try{
     const body=generate?{generate:true}:{displayName:$('room-username-input').value.trim()};
     const result=await api(`rooms/${id}/username`,{method:'PATCH',body:JSON.stringify(body)});
@@ -293,7 +294,7 @@ async function saveRoomUsername(generate=false){
     await syncRoom();
   }catch(error){
     if(view===roomView)note('room-username-note',errorText(error),'error');
-  }finally{button.disabled=false}
+  }finally{save.disabled=false;suggest.disabled=false}
 }
 async function logoutSession(){if(accountProfile){try{await api('account/logout',{method:'POST',body:'{}'})}catch{}accountProfile=null;$('creator-name').readOnly=false;$('join-display-name').readOnly=false;$('creator-name').value='';$('join-display-name').value='';renderAccountButton()}clearPasswordFields();roomDrafts.clear();$('message-input').value='';await leaveRoom()}
 function clearIdleTimers(){if(idleWarningTimer)clearTimeout(idleWarningTimer);if(idleLogoutTimer)clearTimeout(idleLogoutTimer);idleWarningTimer=idleLogoutTimer=null;$('idle-modal').classList.remove('show')}
