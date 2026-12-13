@@ -487,23 +487,54 @@ public final class MainActivity extends Activity {
     private void showAccountOptions() {
         username = "";
         signedInAccount = false;
-        simpleScreen("Husky", "Temporary, private group chats");
+        simpleScreen("Husky", "");
 
         LinearLayout card = column();
         card.setBackground(shape(cCard(), 16));
         card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        card.addView(label("Welcome to Husky", 20, cInk(), true));
-        card.addView(label("Sign in to keep your username across devices, or continue as a guest.", 14, cMuted()));
-        card.addView(space(14));
-        card.addView(waButton("Sign in", true, () -> showAuth(false, this::showAccountOptions)));
+        TextView welcome = label("Welcome to Husky", 20, cInk(), true);
+        welcome.setAccessibilityHeading(true);
+        card.addView(welcome);
+        card.addView(space(6));
+        card.addView(label("Start a room. Bring your people.", 24, cInk(), true));
         card.addView(space(8));
+        card.addView(label("Share an invite link or room code and chat in real time. Rooms expire on a timer you choose.", 15, cMuted()));
+        card.addView(space(18));
+
+        Button guest = waButton("Continue as Guest", true, this::continueAsGuest);
+        guest.setMinHeight(dp(56));
+        guest.setTextSize(17);
+        card.addView(guest, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(space(12));
         card.addView(waButton("Create account", false, () -> showAuth(true, this::showAccountOptions)));
         card.addView(space(8));
-        card.addView(waButton("Continue as Guest", false, this::continueAsGuest));
+        card.addView(waButton("Sign in", false, () -> showAuth(false, this::showAccountOptions)));
+        card.addView(space(8));
+        card.addView(label("Sign in to keep your username across devices.", 14, cMuted()));
         root.addView(card);
 
+        String terms = "Terms & Community Rules";
+        String privacy = "Privacy Policy";
+        SpannableStringBuilder agreement = new SpannableStringBuilder(
+            "By continuing, you agree to Husky’s " + terms + " and acknowledge the " + privacy + ".");
+        addWelcomePolicyLink(agreement, terms, PolicyDocuments.Page.TERMS);
+        addWelcomePolicyLink(agreement, privacy, PolicyDocuments.Page.PRIVACY);
+        TextView notice = label("", 14, cMuted());
+        notice.setText(agreement);
+        notice.setLinkTextColor(cLink());
+        notice.setMovementMethod(LinkMovementMethod.getInstance());
+        notice.setPadding(dp(18), 0, dp(18), 0);
         root.addView(space(14));
-        root.addView(waButton("Privacy & safety", false, this::showPolicyMenu));
+        root.addView(notice);
+    }
+
+    private void addWelcomePolicyLink(SpannableStringBuilder text, String label, PolicyDocuments.Page policy) {
+        int start = text.toString().indexOf(label);
+        text.setSpan(new ClickableSpan() {
+            @Override public void onClick(View view) {
+                showPolicy(policy);
+            }
+        }, start, start + label.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     private void continueAsGuest() {
