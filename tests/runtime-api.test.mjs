@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { sendRoomPush, mentionsName } from '../lib/push.js';
+import { purgeRetention } from '../retention-worker.js';
 import { pickRoomName } from '../lib/room-names.js';
 import { onRequest } from '../functions/api/[[path]].js';
 
@@ -61,10 +62,12 @@ function createTestDb() {
   sqlite.exec('PRAGMA foreign_keys = ON;');
   const migrationsDir = new URL('../migrations/', import.meta.url);
   for (const file of readdirSync(migrationsDir).filter(f => f.endsWith('.sql')).sort()) {
-    const sql = readFileSync(new URL(file, migrationsDir), 'utf8').replace(/--.*$/gm, '');
-    for (const stmt of sql.split(';').map(s => s.trim()).filter(Boolean)) {
-      try { sqlite.exec(stmt + ';'); } catch (e) { if (!/duplicate column name/i.test(String(e))) throw e; }
+    let sql = readFileSync(new URL(file, migrationsDir), 'utf8');
+    if (file === '0002_room_admin_tools.sql') {
+      // Fresh databases already have creator_id in the initial migration.
+      sql = sql.replace('ALTER TABLE rooms ADD COLUMN creator_id TEXT;', '');
     }
+    sqlite.exec(sql);
   }
   const wrap = {
     withSession() { return wrap; },
@@ -95,6 +98,49 @@ function cookieHeader(res) {
   const raw = res.headers.get('set-cookie') || '';
   return raw.split(';')[0];
 }
+
+test('runtime: deletion archives chat and registrations, then purges due records except holds', { skip: !DatabaseSync }, async () => {
+  const DB = createTestDb();
+  const now = Date.now();
+  await DB.prepare(`INSERT INTO accounts(id,username,email,password_salt,password_hash,created_at)
+    VALUES(?,?,?,?,?,?)`).bind('account', 'Example', 'test@example.test', 'salt', 'hash', now).run();
+  await DB.prepare('INSERT INTO browser_accounts(visitor_id,account_id,linked_at) VALUES(?,?,?)')
+    .bind('visitor', 'account', now).run();
+  await DB.prepare(`INSERT INTO rooms(id,name,creator_name,creator_id,created_at,expires_at,creator_account_id)
+    VALUES(?,?,?,?,?,?,?)`).bind('ROOM42', 'Expiry test', 'Example', 'visitor', now, now - 1, 'account').run();
+  const insert = DB.prepare(`INSERT INTO messages(room_id,sender_id,display_name,kind,text,created_at)
+    VALUES('ROOM42','visitor','Example',?,?,?)`);
+  for (const [kind, text] of [['text', 'Moderation removal'], ['text', 'Expired room'], ['event', 'Joined room']]) {
+    await insert.bind(kind, text, now).run();
+  }
+  await DB.prepare("DELETE FROM messages WHERE text='Moderation removal'").bind().run();
+  // Use the real API's expiry cleanup to exercise the room-to-message cascade.
+  const list = await onRequest({
+    request: new Request('https://example.test/api/rooms'), env: { SESSION_SECRET: secret, DB }
+  });
+  assert.equal(list.status, 200);
+  assert.equal((await list.json()).stats.rooms, 0);
+  await DB.prepare("DELETE FROM accounts WHERE id='account'").bind().run();
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM browser_accounts').bind().first()).n, 0);
+
+  const archived = (await DB.prepare('SELECT * FROM retained_messages ORDER BY message_id').bind().all()).results;
+  assert.deepEqual(archived.map(row => row.text), ['Moderation removal', 'Expired room']);
+  const registration = await DB.prepare('SELECT * FROM retained_registrations').bind().first();
+  assert.deepEqual(Object.keys(registration).sort(),
+    ['account_id', 'archived_at', 'email', 'hold_reference', 'registered_at', 'retain_until', 'username']);
+  assert.equal(registration.email, 'test@example.test');
+  for (const row of [...archived, registration]) {
+    assert.ok(row.retain_until >= row.archived_at + 365 * 86400000);
+  }
+  await DB.prepare('UPDATE retained_messages SET hold_reference=? WHERE message_id=?')
+    .bind('case-1', archived[0].message_id).run();
+  await purgeRetention(DB, now);
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM retained_messages').bind().first()).n, 2);
+  await purgeRetention(DB, Math.max(...archived.map(row => row.retain_until), registration.retain_until));
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM retained_registrations').bind().first()).n, 0);
+  assert.deepEqual((await DB.prepare('SELECT text FROM retained_messages').bind().all()).results.map(row => row.text),
+    ['Moderation removal']);
+});
 
 test('generated names exhaust each shorter pattern before moving to the next', () => {
   const taken = new Set();

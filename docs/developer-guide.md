@@ -66,6 +66,7 @@ The web client uses WebSockets for room and room-list invalidation. The Android 
    - [`migrations/0009_api_rate_limits.sql`](../migrations/0009_api_rate_limits.sql) (room-creation and message-posting limits)
    - [`migrations/0010_account_email.sql`](../migrations/0010_account_email.sql) (email address for signup and email-based login)
    - [`migrations/0011_push_subscriptions.sql`](../migrations/0011_push_subscriptions.sql) (push subscription storage used by API cleanup)
+   - [`migrations/0012_retention_archive.sql`](../migrations/0012_retention_archive.sql) (archive messages and registration records on deletion)
 4. In your Pages project, open **Settings → Bindings**, add a D1 database binding, set its variable name to exactly `DB`, and select `gather-rooms`.
 
 Do not rerun a migration against a database where it has already been applied.
@@ -105,6 +106,28 @@ After saving bindings and secrets, redeploy and check:
 5. Telegram features work only if their optional configuration is complete.
 
 If the API reports that the `DB` binding is missing, verify the exact binding name and redeploy. If session setup is reported as incomplete, confirm that `SESSION_SECRET` is configured in the environment serving the site.
+
+## Retention operations
+
+Apply migration `0012_retention_archive.sql` to the same D1 database as the production Pages `DB` binding. The triggers capture future message deletions, including room expiry, and registration deletions through the existing verified support process. The default purge deadline is one calendar year from archival. Records removed before the migration are outside this archive.
+
+Deploy [`retention-worker.js`](../retention-worker.js) as a separate Worker using a local Wrangler configuration with the verified production database UUID. This scheduled Worker has no HTTP handler.
+
+```toml
+name = "husky-retention"
+main = "retention-worker.js"
+compatibility_date = "2026-10-12"
+
+[triggers]
+crons = ["19 3 * * *"]
+
+[[d1_databases]]
+binding = "RETENTION_DB"
+database_name = "gather-rooms"
+database_id = "<production D1 UUID>"
+```
+
+Use authorised operator access to query `retained_messages` by room code and date or `retained_registrations` by account ID. Keep a restricted case record of each lookup or export. Set `hold_reference` to the case ID for records that must be preserved beyond their deadline. Clear it only when the hold is released. The next purge removes records that are due and have no hold. Check Cron logs and overdue counts after deployment or a failed run.
 
 ## Optional Telegram integration
 
