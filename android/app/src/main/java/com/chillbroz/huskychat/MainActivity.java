@@ -18,6 +18,7 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.biometrics.BiometricPrompt;
 import android.net.Uri;
@@ -46,6 +47,7 @@ import android.view.ViewGroup;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
@@ -54,6 +56,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.NumberPicker;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -126,7 +129,7 @@ public final class MainActivity extends Activity {
     private TextView status;
     private TextView roomSubtitle;
     private TextView topUsernameBtn;
-    private TextView settingsActionBtn;
+    private View settingsActionBtn;
     private TextView mutedBanner;
     private LinearLayout replyBanner;
     private TextView replyBannerText;
@@ -1070,30 +1073,33 @@ public final class MainActivity extends Activity {
             creatorField.setText(username);
             creatorField.setEnabled(false);
         }
-        EditText password = field("Member password (optional, min 8 chars)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 64);
-        EditText expiry = field("Expires in minutes (1–43200)", InputType.TYPE_CLASS_NUMBER, 5);
-        expiry.setText("1440");
+        EditText password = field("Member password (optional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 64);
         EditText desc = field("Description (optional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, 180);
 
         form.addView(name);
         form.addView(creatorField);
         form.addView(password);
-        form.addView(expiry);
+        NumberPicker[] expiry = addExpiryWheels(form, 1440);
         form.addView(desc);
 
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("New chat room")
-            .setView(form)
+            .setView(scroll)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Create", null)
             .create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            int mins;
-            try { mins = Integer.parseInt(value(expiry)); } catch (NumberFormatException e) { mins = 0; }
+            int mins = expiryMinutes(expiry);
+            if (mins < 1) {
+                toast("Choose at least 1 minute.");
+                return;
+            }
             String pass = password.getText().toString();
-            if (mins < 1 || mins > 43200 || (!pass.isEmpty() && pass.length() < 8)) {
-                toast("Expiry must be 1–43200 min, and password (if set) at least 8 characters.");
+            if (!pass.isEmpty() && pass.length() < 8) {
+                toast("Password must be at least 8 characters.");
                 return;
             }
             JSONObject body = json(
@@ -1134,6 +1140,52 @@ public final class MainActivity extends Activity {
 
     private void showRoomLimitAuth(boolean signup) {
         showAuth(signup, this::showRooms);
+    }
+
+    private NumberPicker[] addExpiryWheels(LinearLayout form, int initialMinutes) {
+        TextView title = label("Room expiry", 16, cInk(), true);
+        title.setPadding(0, dp(12), 0, 0);
+        form.addView(title);
+        LinearLayout wheels = row();
+        form.addView(wheels);
+        String[] units = {"Days", "Hours", "Minutes"};
+        int[] limits = {30, 23, 59};
+        NumberPicker[] pickers = new NumberPicker[3];
+        for (int i = 0; i < pickers.length; i++) {
+            LinearLayout column = column();
+            column.setGravity(Gravity.CENTER_HORIZONTAL);
+            wheels.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView unit = label(units[i], 14, cMuted());
+            column.addView(unit);
+            NumberPicker picker = new NumberPicker(this);
+            picker.setMinValue(0);
+            picker.setMaxValue(limits[i]);
+            picker.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            picker.setContentDescription(units[i]);
+            picker.setWrapSelectorWheel(true);
+            column.addView(picker, new LinearLayout.LayoutParams(-2, dp(112)));
+            pickers[i] = picker;
+        }
+        int minutes = Math.max(1, Math.min(43200, initialMinutes));
+        pickers[0].setValue(minutes / 1440);
+        pickers[1].setValue(minutes / 60 % 24);
+        pickers[2].setValue(minutes % 60);
+        Runnable updateLimits = () -> {
+            boolean maxDays = pickers[0].getValue() == 30;
+            for (int i = 1; i < pickers.length; i++) {
+                if (maxDays) pickers[i].setValue(0);
+                pickers[i].setMaxValue(maxDays ? 0 : limits[i]);
+                pickers[i].setWrapSelectorWheel(!maxDays);
+                pickers[i].setEnabled(!maxDays);
+            }
+        };
+        pickers[0].setOnValueChangedListener((picker, previous, next) -> updateLimits.run());
+        updateLimits.run();
+        return pickers;
+    }
+
+    private int expiryMinutes(NumberPicker[] pickers) {
+        return pickers[0].getValue() * 1440 + pickers[1].getValue() * 60 + pickers[2].getValue();
     }
 
     private void showJoinDialog(String existingCode, boolean locked) {
@@ -1248,14 +1300,18 @@ public final class MainActivity extends Activity {
         titleCol.setOnClickListener(v -> showRoomInfoDialog());
         chatHeader.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
 
-        topUsernameBtn = label(myDisplayName + " ↻", 13, cAccent(), true);
+        topUsernameBtn = label(myDisplayName, 13, cAccent(), true);
+        Drawable resetIcon = getDrawable(R.drawable.ic_regenerate_name).mutate();
+        resetIcon.setTint(cAccent());
+        topUsernameBtn.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, resetIcon, null);
+        topUsernameBtn.setCompoundDrawablePadding(dp(4));
         topUsernameBtn.setBackground(shape(cCard(), 12));
         topUsernameBtn.setPadding(dp(9), dp(5), dp(9), dp(5));
         topUsernameBtn.setSingleLine(true);
         topUsernameBtn.setMaxWidth(dp(135));
         topUsernameBtn.setEllipsize(TextUtils.TruncateAt.END);
         topUsernameBtn.setGravity(Gravity.CENTER_VERTICAL);
-        topUsernameBtn.setContentDescription("Change your username");
+        updateUsernameButton();
         topUsernameBtn.setOnClickListener(v -> regenerateUsername());
         LinearLayout.LayoutParams unLp = new LinearLayout.LayoutParams(-2, -2);
         unLp.gravity = Gravity.CENTER_VERTICAL;
@@ -1263,7 +1319,7 @@ public final class MainActivity extends Activity {
         unLp.rightMargin = dp(4);
         chatHeader.addView(topUsernameBtn, unLp);
 
-        settingsActionBtn = iconAction("⚙", "Room settings", this::showRoomSettingsDialog);
+        settingsActionBtn = iconAction(R.drawable.ic_room_settings, "Room settings", this::showRoomSettingsDialog);
         settingsActionBtn.setVisibility("admin".equals(myRole) ? View.VISIBLE : View.GONE);
         chatHeader.addView(settingsActionBtn);
         chatHeader.addView(overflowAction(anchor -> {
@@ -1700,9 +1756,7 @@ public final class MainActivity extends Activity {
         if (settingsActionBtn != null) {
             settingsActionBtn.setVisibility("admin".equals(myRole) ? View.VISIBLE : View.GONE);
         }
-        if (topUsernameBtn != null) {
-            topUsernameBtn.setText(myDisplayName + " ↻");
-        }
+        updateUsernameButton();
 
         JSONArray membersArr = data.optJSONArray("members");
         int totalMembers = membersArr == null ? 0 : membersArr.length();
@@ -2081,26 +2135,19 @@ public final class MainActivity extends Activity {
         if (replyBanner != null) replyBanner.setVisibility(View.GONE);
     }
 
-    private static final String[] WORD_ADJ = {
-        "Amber", "Brisk", "Calm", "Clever", "Cosmic", "Daring", "Gentle", "Golden", "Happy", "Jolly",
-        "Lucky", "Mellow", "Misty", "Quiet", "Silver", "Sunny", "Swift", "Velvet", "Wild", "Witty"
-    };
-    private static final String[] WORD_NOUN = {
-        "Badger", "Comet", "Dolphin", "Falcon", "Fox", "Gecko", "Heron", "Husky", "Koala", "Lynx",
-        "Marten", "Otter", "Panda", "Puffin", "Raven", "Robin", "Tiger", "Wombat", "Finch", "Hawk"
-    };
+    private void updateUsernameButton() {
+        if (topUsernameBtn == null) return;
+        topUsernameBtn.setText(myDisplayName);
+        topUsernameBtn.setContentDescription(myDisplayName + ". Generate a new room username");
+    }
 
     private void regenerateUsername() {
         if (roomId == null || busy) return;
-        SecureRandom rng = new SecureRandom();
-        String sep = new String[] {" ", "_", "-"}[rng.nextInt(3)];
-        String next = WORD_ADJ[rng.nextInt(WORD_ADJ.length)] + sep + WORD_NOUN[rng.nextInt(WORD_NOUN.length)];
-        if (next.length() > 24) next = next.substring(0, 24);
-        final String candidate = next;
-        runSilent(() -> api.request("PATCH", "rooms/" + roomId + "/username", json("displayName", candidate), roomAdminKey),
+        String id = roomId, key = roomAdminKey;
+        runSilent(() -> api.request("PATCH", "rooms/" + id + "/username", json("generate", true), key),
             res -> {
-                myDisplayName = res.optString("displayName", candidate);
-                if (topUsernameBtn != null) topUsernameBtn.setText(myDisplayName + " ↻");
+                myDisplayName = res.optString("displayName", myDisplayName);
+                updateUsernameButton();
                 toast("Username: " + myDisplayName);
                 rendered = "";
                 refreshChat();
@@ -2123,6 +2170,7 @@ public final class MainActivity extends Activity {
                 run(() -> api.request("PATCH", "rooms/" + roomId + "/username", json("displayName", next), roomAdminKey),
                     res -> {
                         myDisplayName = res.optString("displayName", next);
+                        updateUsernameButton();
                         toast("Username updated to " + myDisplayName);
                         rendered = "";
                         refreshChat();
@@ -2255,15 +2303,14 @@ public final class MainActivity extends Activity {
         if (room != null) desc.setText(room.optString("description", ""));
         EditText rules = field("Room rules", InputType.TYPE_CLASS_TEXT, 500);
         if (room != null) rules.setText(room.optString("rules", ""));
-        EditText expiry = field("Lifetime in minutes (1–43200)", InputType.TYPE_CLASS_NUMBER, 5);
-        long minsLeft = room != null ? Math.max(1, (room.optLong("expiresAt") - System.currentTimeMillis()) / 60000) : 60;
-        expiry.setText(String.valueOf(minsLeft));
-        EditText newPass = field("New room password (min 8 chars, blank = keep/skip)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 64);
+        int minsLeft = room == null ? 60 : (int) Math.min(43200,
+            Math.max(1, (room.optLong("expiresAt") - System.currentTimeMillis()) / 60000));
+        EditText newPass = field("New password (optional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 64);
 
         form.addView(name);
         form.addView(desc);
         form.addView(rules);
-        form.addView(expiry);
+        NumberPicker[] expiry = addExpiryWheels(form, minsLeft);
         form.addView(newPass);
 
         if (currentThread != null) {
@@ -2286,19 +2333,7 @@ public final class MainActivity extends Activity {
             .setTitle("Room settings")
             .setView(scroll)
             .setNegativeButton("Close", null)
-            .setPositiveButton("Save", (d, w) -> {
-                int mins;
-                try { mins = Integer.parseInt(value(expiry)); } catch (NumberFormatException e) { mins = 0; }
-                if (mins < 1 || mins > 43200) { toast("Expiry must be 1–43200 minutes."); return; }
-                JSONObject settingsBody = json("name", value(name), "description", value(desc), "rules", value(rules), "expiresMinutes", mins);
-                String pass = newPass.getText().toString();
-                if (!pass.isEmpty() && pass.length() < 8) { toast("Password must be at least 8 characters."); return; }
-                run(() -> {
-                    JSONObject res = api.request("PATCH", "rooms/" + roomId + "/settings", settingsBody, roomAdminKey);
-                    if (!pass.isEmpty()) api.request("PUT", "rooms/" + roomId + "/password", json("password", pass), roomAdminKey);
-                    return res;
-                }, res -> { toast("Settings saved."); refreshChat(); }, this::showErrorToast);
-            });
+            .setPositiveButton("Save", null);
         if (amCreator) {
             builder.setNeutralButton("Delete room", (d, w) -> new AlertDialog.Builder(this)
                 .setTitle("Delete room permanently?")
@@ -2309,7 +2344,20 @@ public final class MainActivity extends Activity {
                     res -> { toast("Room deleted."); showRooms(); }, this::showErrorToast))
                 .show());
         }
-        builder.show();
+        AlertDialog dialog = builder.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int mins = expiryMinutes(expiry);
+            if (mins < 1) { toast("Choose at least 1 minute."); return; }
+            JSONObject settingsBody = json("name", value(name), "description", value(desc), "rules", value(rules), "expiresMinutes", mins);
+            String pass = newPass.getText().toString();
+            if (!pass.isEmpty() && pass.length() < 8) { toast("Password must be at least 8 characters."); return; }
+            dialog.dismiss();
+            run(() -> {
+                JSONObject res = api.request("PATCH", "rooms/" + roomId + "/settings", settingsBody, roomAdminKey);
+                if (!pass.isEmpty()) api.request("PUT", "rooms/" + roomId + "/password", json("password", pass), roomAdminKey);
+                return res;
+            }, res -> { toast("Settings saved."); refreshChat(); }, this::showErrorToast);
+        });
     }
 
     private void leaveRoom(boolean sendRequest) {
@@ -2676,66 +2724,112 @@ public final class MainActivity extends Activity {
         LinearLayout box = column();
         box.setPadding(dp(18), dp(10), dp(18), dp(6));
         boolean enabled = isAppLockEnabled();
-        box.addView(waButton(enabled ? "Change 4-digit PIN" : "Enable 4-digit PIN lock", true, this::showAppLockSetupDialog));
-        if (enabled) {
-            box.addView(space(8));
-            CheckBox bioToggle = new CheckBox(this);
-            bioToggle.setText("Unlock with Fingerprint / Biometrics");
-            bioToggle.setTextColor(cInk());
-            bioToggle.setChecked(isBiometricEnabled());
-            bioToggle.setOnCheckedChangeListener((btn, checked) -> {
-                getPreferences(MODE_PRIVATE).edit().putBoolean("applock_biometric", checked).apply();
-                toast(checked ? "Fingerprint unlock enabled." : "Fingerprint unlock disabled.");
-            });
-            box.addView(bioToggle);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("App Lock & Privacy")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .create();
+        box.addView(waButton(enabled ? "Change 4-digit PIN" : "Enable 4-digit PIN lock", true,
+            () -> showAppLockSetupDialog(dialog)));
+        box.addView(space(8));
+        CheckBox bioToggle = new CheckBox(this);
+        bioToggle.setText("Unlock with Fingerprint / Biometrics");
+        bioToggle.setTextColor(enabled ? cInk() : cMuted());
+        bioToggle.setEnabled(enabled);
+        bioToggle.setChecked(enabled && isBiometricEnabled());
+        bioToggle.setOnCheckedChangeListener((button, checked) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("applock_biometric", checked).apply();
+            toast(checked ? "Fingerprint unlock enabled." : "Fingerprint unlock disabled.");
+        });
+        box.addView(bioToggle);
+        if (!enabled) {
+            box.addView(label("Set a PIN to enable fingerprint unlock.", 14, cMuted()));
+        } else {
             box.addView(space(8));
             box.addView(waButton("Disable App Lock", false, () -> {
                 getPreferences(MODE_PRIVATE).edit()
                     .remove("applock_pin_hash").remove("applock_pin_salt").remove("applock_biometric").apply();
                 toast("App Lock disabled.");
+                dialog.dismiss();
                 showSettings();
+                showAppLockAndPrivacyDialog();
             }));
         }
         box.addView(space(8));
         box.addView(waButton("Privacy & safety policies", false, this::showPolicyMenu));
-        new AlertDialog.Builder(this)
-            .setTitle("App Lock & Privacy")
-            .setView(box)
-            .setNegativeButton("Close", null)
-            .show();
+        dialog.show();
     }
 
-    private void showAppLockSetupDialog() {
+    private void showAppLockSetupDialog(AlertDialog lockOptions) {
         LinearLayout box = column();
         box.setPadding(dp(18), dp(8), dp(18), dp(4));
-        box.addView(label("Enter a 4-digit PIN (stored only on this phone)", 13, cMuted()));
-        EditText[] boxes1 = createPinBoxes(box);
+        box.addView(label("Enter a 4-digit PIN (stored only on this phone)", 14, cMuted()));
+        EditText[] pin = createPinBoxes(box);
         box.addView(space(10));
-        box.addView(label("Confirm 4-digit PIN", 13, cMuted()));
-        EditText[] boxes2 = createPinBoxes(box);
-        new AlertDialog.Builder(this)
+        box.addView(label("Confirm 4-digit PIN", 14, cMuted()));
+        EditText[] confirmation = createPinBoxes(box);
+        AlertDialog setup = new AlertDialog.Builder(this)
             .setTitle("Set 4-digit App Lock PIN")
             .setView(box)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save PIN", (d, w) -> {
-                String p1 = readPinBoxes(boxes1);
-                String p2 = readPinBoxes(boxes2);
-                if (p1.length() != 4 || !p1.equals(p2)) {
-                    toast("Enter matching 4-digit PINs.");
-                    return;
-                }
-                byte[] saltBytes = new byte[16];
-                new SecureRandom().nextBytes(saltBytes);
-                String salt = bytesToHex(saltBytes);
-                String hash = sha256Hex(salt + ":" + p1);
-                getPreferences(MODE_PRIVATE).edit()
-                    .putString("applock_pin_salt", salt)
-                    .putString("applock_pin_hash", hash)
-                    .apply();
-                toast("4-digit App Lock enabled.");
-                showSettings();
-            })
-            .show();
+            .setPositiveButton("Save PIN", null)
+            .create();
+        Runnable savePin = () -> {
+            String first = readPinBoxes(pin);
+            String second = readPinBoxes(confirmation);
+            if (first.length() != 4 || second.length() != 4) {
+                toast("Enter all four digits in both rows.");
+                focusFirstEmptyPinBox(first.length() != 4 ? pin : confirmation);
+                return;
+            }
+            if (!first.equals(second)) {
+                toast("PINs do not match.");
+                for (EditText digit : confirmation) digit.setText("");
+                confirmation[0].requestFocus();
+                return;
+            }
+            byte[] saltBytes = new byte[16];
+            new SecureRandom().nextBytes(saltBytes);
+            String salt = bytesToHex(saltBytes);
+            String hash = sha256Hex(salt + ":" + first);
+            getPreferences(MODE_PRIVATE).edit()
+                .putString("applock_pin_salt", salt)
+                .putString("applock_pin_hash", hash)
+                .apply();
+            toast("4-digit App Lock enabled.");
+            setup.dismiss();
+            lockOptions.dismiss();
+            showSettings();
+            showAppLockAndPrivacyDialog();
+        };
+        setPinEditorAction(pin[3], EditorInfo.IME_ACTION_NEXT, () -> {
+            if (readPinBoxes(pin).length() == 4) confirmation[0].requestFocus();
+            else focusFirstEmptyPinBox(pin);
+        });
+        setPinEditorAction(confirmation[3], EditorInfo.IME_ACTION_DONE, savePin);
+        setup.show();
+        setup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> savePin.run());
+        pin[0].requestFocus();
+    }
+
+    private void setPinEditorAction(EditText digit, int action, Runnable onEnter) {
+        digit.setImeOptions(action);
+        digit.setOnEditorActionListener((view, actionId, event) -> {
+            if (event == null && actionId != action) return false;
+            if (event != null && event.getKeyCode() != KeyEvent.KEYCODE_ENTER
+                    && event.getKeyCode() != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+            if (event == null || event.getAction() == KeyEvent.ACTION_UP) onEnter.run();
+            return true;
+        });
+    }
+
+    private static void focusFirstEmptyPinBox(EditText[] digits) {
+        for (EditText digit : digits) {
+            if (digit.length() == 0) {
+                digit.requestFocus();
+                return;
+            }
+        }
     }
 
     private EditText[] createPinBoxes(LinearLayout parent) {
@@ -2744,10 +2838,10 @@ public final class MainActivity extends Activity {
         row.setPadding(0, dp(6), 0, dp(4));
         EditText[] boxes = new EditText[4];
         for (int i = 0; i < 4; i++) {
-            final int idx = i;
             EditText et = new EditText(this);
             et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
             et.setFilters(new InputFilter[] {new InputFilter.LengthFilter(1)});
+            et.setMaxLines(1);
             et.setGravity(Gravity.CENTER);
             et.setTextSize(20);
             et.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2761,6 +2855,9 @@ public final class MainActivity extends Activity {
         }
         for (int i = 0; i < 4; i++) {
             final int idx = i;
+            if (idx < 3) setPinEditorAction(boxes[i], EditorInfo.IME_ACTION_NEXT, () -> {
+                if (boxes[idx].length() > 0) boxes[idx + 1].requestFocus();
+            });
             boxes[i].addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -2812,6 +2909,10 @@ public final class MainActivity extends Activity {
             }
         };
 
+        setPinEditorAction(pinBoxes[3], EditorInfo.IME_ACTION_DONE, () -> {
+            if (readPinBoxes(pinBoxes).length() == 4) tryPin.run();
+            else focusFirstEmptyPinBox(pinBoxes);
+        });
         pinBoxes[3].addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -3230,18 +3331,14 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private TextView iconAction(String glyph, String desc, Runnable action) {
-        TextView btn = new TextView(this);
-        btn.setText(glyph);
-        btn.setTextSize(24);
-        btn.setMinWidth(dp(48));
-        btn.setMinHeight(dp(48));
-        btn.setTextColor(WHITE);
-        btn.setGravity(Gravity.CENTER);
-        btn.setContentDescription(desc);
-        btn.setPadding(dp(9), dp(8), dp(9), dp(8));
-        btn.setOnClickListener(v -> action.run());
-        return btn;
+    private View iconAction(int drawable, String desc, Runnable action) {
+        ImageView button = new ImageView(this);
+        button.setImageResource(drawable);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        button.setContentDescription(desc);
+        button.setOnClickListener(v -> action.run());
+        return button;
     }
 
     private TextView overflowAction(Consumer<View> onClick) {
@@ -3303,13 +3400,14 @@ public final class MainActivity extends Activity {
         view.setHint(hint);
         view.setInputType(kind);
         view.setSingleLine();
+        view.setTypeface(Typeface.DEFAULT);
         view.setSaveEnabled(false);
         view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         view.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxLength)});
         view.setTextColor(cInk());
         view.setHintTextColor(cMuted());
-        view.setTextSize(15);
-        view.setPadding(dp(13), dp(9), dp(13), dp(9));
+        view.setTextSize(16);
+        view.setPadding(dp(12), dp(9), dp(12), dp(9));
         view.setMinHeight(dp(46));
         view.setBackground(shape(cCard(), 12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);

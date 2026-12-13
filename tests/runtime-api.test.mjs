@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { sendRoomPush, mentionsName } from '../lib/push.js';
+import { pickRoomName } from '../lib/room-names.js';
 import { onRequest } from '../functions/api/[[path]].js';
 
 let DatabaseSync = null;
@@ -94,6 +95,56 @@ function cookieHeader(res) {
   const raw = res.headers.get('set-cookie') || '';
   return raw.split(';')[0];
 }
+
+test('generated names exhaust each shorter pattern before moving to the next', () => {
+  const taken = new Set();
+  const tiers = [
+    [/^[a-z]{3}_[a-z]{3}$/, 18 * 25],
+    [/^[a-z]{4}_[a-z]{3}$/, 33 * 25],
+    [/^[a-z]{4}_[a-z]{4}$/, 33 * 37]
+  ];
+  for (const [pattern, capacity] of tiers) {
+    for (let i = 0; i < capacity; i++) {
+      const name = pickRoomName(taken);
+      assert.match(name, pattern);
+      assert.ok(!taken.has(name));
+      taken.add(name);
+    }
+  }
+  assert.match(pickRoomName(taken), /^[a-z]{4}_[a-z]{4}_[a-z0-9]+$/);
+});
+
+test('runtime: guest names and generated replacements are unique and reserved by room', { skip: !DatabaseSync }, async () => {
+  const DB = createTestDb();
+  const env = { SESSION_SECRET: secret, DB };
+  const send = (path, body, cookie, method = 'POST') => onRequest({
+    request: new Request(`https://example.test/api/${path}`, {
+      method, headers: { 'content-type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      body: JSON.stringify(body)
+    }),
+    env
+  });
+  const created = await send('rooms', { name: 'Names room', expiresMinutes: 60 });
+  assert.equal(created.status, 201);
+  const room = await created.json();
+  assert.match(room.creatorName, /^[a-z]{3}_[a-z]{3}$/);
+  const path = `rooms/${room.room.id}`;
+  const joined = await send(path + '/join', { anonymous: true });
+  assert.equal(joined.status, 200);
+  const guestCookie = cookieHeader(joined);
+  const first = (await joined.json()).member.displayName;
+  assert.match(first, /^[a-z]{3}_[a-z]{3}$/);
+  assert.notEqual(first, room.creatorName);
+  const renamed = await send(path + '/username', { generate: true }, guestCookie, 'PATCH');
+  assert.equal(renamed.status, 200);
+  const next = (await renamed.json()).displayName;
+  assert.match(next, /^[a-z]{3}_[a-z]{3}$/);
+  assert.notEqual(next, first);
+  assert.notEqual(next, room.creatorName);
+  assert.equal((await send(path + '/join', { displayName: first.toUpperCase() })).status, 409);
+  const rejoined = await send(path + '/join', { anonymous: true }, guestCookie);
+  assert.equal((await rejoined.json()).member.displayName, next);
+});
 
 test('runtime: guests can have five active rooms and can create more after signing up', { skip: !DatabaseSync }, async () => {
   const DB = createTestDb();

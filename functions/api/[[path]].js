@@ -1,3 +1,4 @@
+import { pickRoomName } from '../../lib/room-names.js';
 import { registerPush, sendRoomPush, queueRoomPush, pushAnchorStatement } from '../../lib/push.js';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','referrer-policy':'no-referrer','permissions-policy':'camera=(), microphone=(), geolocation=()'}});
 const fail=(message,status=400)=>json({error:message},status);
@@ -160,17 +161,43 @@ async function reserveRoomUsername(db,roomId,visitorId,displayName){
  }
  await db.prepare('INSERT INTO room_usernames(room_id,display_name,visitor_id,assigned_at) VALUES(?,?,?,?) ON CONFLICT(room_id,visitor_id) DO UPDATE SET display_name=excluded.display_name,assigned_at=excluded.assigned_at').bind(roomId,displayName,visitorId,stamp).run();
 }
-async function reserveAnonymousName(db,roomId,visitorId){
- const saved=await db.prepare('SELECT display_name FROM room_usernames WHERE room_id=? AND visitor_id=?').bind(roomId,visitorId).first();if(saved)return saved.display_name;
- const first=['Amber','Brisk','Calm','Clever','Cosmic','Daring','Gentle','Golden','Happy','Jolly','Lucky','Misty','Mellow','Quiet','Silver','Sunny','Swift','Velvet','Wild','Witty'];
- const second=['Badger','Comet','Dolphin','Falcon','Fox','Gecko','Heron','Koala','Lynx','Marten','Otter','Panda','Puffin','Raven','Robin','Tiger','Wombat','Yak','Finch','Husky'];
- for(let attempt=0;attempt<40;attempt++){
-  const name=`${first[crypto.getRandomValues(new Uint8Array(1))[0]%first.length]} ${second[crypto.getRandomValues(new Uint8Array(1))[0]%second.length]}-${code(4)}`;
-  const taken=await db.prepare('SELECT 1 FROM room_usernames WHERE room_id=? AND display_name=? COLLATE NOCASE UNION ALL SELECT 1 FROM members WHERE room_id=? AND display_name=? COLLATE NOCASE LIMIT 1').bind(roomId,name,roomId,name).first();if(taken)continue;
-  await db.prepare('INSERT OR IGNORE INTO room_usernames(room_id,display_name,visitor_id,assigned_at) VALUES(?,?,?,?)').bind(roomId,name,visitorId,now()).run();
-  const assigned=await db.prepare('SELECT display_name FROM room_usernames WHERE room_id=? AND visitor_id=?').bind(roomId,visitorId).first();if(assigned)return assigned.display_name;
+async function reserveGeneratedName(db,roomId,visitorId,replace=false){
+ const savedName=()=>db.prepare('SELECT display_name FROM room_usernames WHERE room_id=? AND visitor_id=?')
+  .bind(roomId,visitorId).first();
+ if(!replace){const saved=await savedName();if(saved)return saved.display_name}
+ const used=await db.prepare(`SELECT lower(display_name) AS name FROM room_usernames WHERE room_id=?
+  UNION SELECT lower(display_name) AS name FROM members WHERE room_id=?`).bind(roomId,roomId).all();
+ const taken=new Set((used.results||[]).map(row=>row.name));
+ for(let attempt=0;attempt<5;attempt++){
+  const name=pickRoomName(taken),stamp=now();
+  const provisional=replace?`__generated__:${crypto.randomUUID()}`:visitorId;
+  const reserve=db.prepare(`INSERT OR IGNORE INTO room_usernames(room_id,display_name,visitor_id,assigned_at)
+   SELECT ?,?,?,? WHERE NOT EXISTS(
+    SELECT 1 FROM room_usernames WHERE room_id=? AND display_name=? COLLATE NOCASE
+    UNION ALL SELECT 1 FROM members WHERE room_id=? AND display_name=? COLLATE NOCASE)`)
+    .bind(roomId,name,provisional,stamp,roomId,name,roomId,name);
+  if(!replace){
+   await reserve.run();
+   const saved=await savedName();
+   if(saved)return saved.display_name;
+  }else{
+   const reserved='EXISTS (SELECT 1 FROM room_usernames WHERE room_id=? AND visitor_id=?)';
+   const [result]=await db.batch([
+    reserve,
+    db.prepare(`UPDATE room_usernames SET visitor_id=? WHERE room_id=? AND visitor_id=? AND ${reserved}`)
+     .bind(`__retired__:${crypto.randomUUID()}`,roomId,visitorId,roomId,provisional),
+    db.prepare(`UPDATE members SET display_name=?,last_seen=? WHERE room_id=? AND visitor_id=? AND ${reserved}`)
+     .bind(name,stamp,roomId,visitorId,roomId,provisional),
+    db.prepare(`UPDATE messages SET display_name=? WHERE room_id=? AND sender_id=? AND ${reserved}`)
+     .bind(name,roomId,visitorId,roomId,provisional),
+    db.prepare('UPDATE room_usernames SET visitor_id=? WHERE room_id=? AND visitor_id=?')
+     .bind(visitorId,roomId,provisional)
+   ]);
+   if(result.meta.changes)return name;
+  }
+  taken.add(name);
  }
- throw new Error('Could not assign a unique anonymous username. Please retry.');
+ throw new Error('Could not reserve a unique room username.');
 }
 const roomPageSize = 150;
 
@@ -291,7 +318,7 @@ async function handleRequest({request,env,context}){
    if(!await consumeRateLimit(db,'room_create_visitor',v,5,15*60*1000))return json({error:'Too many rooms created from this browser. Please wait 15 minutes and try again.'},429);
    if(!await consumeRateLimit(db,'room_create_ip',clientIp,10,15*60*1000))return json({error:'Too many rooms created from this network. Please wait 15 minutes and try again.'},429);
    const expires=Number(body.expiresMinutes);if(!Number.isInteger(expires)||expires<1||expires>43200)return fail('Expiry must be from 1 minute to 30 days.');
-   const roomId=code(),created=now(),name=trim(body.name,48)||`${['Cozy','Happy','Quiet','Sunny','Friendly'][Math.floor(Math.random()*5)]} ${['Corner','Club','Lounge','Room','Hideout'][Math.floor(Math.random()*5)]}`,creator=account?.username||trim(body.creatorName,24)||'Sunny Fox',adminKey=code(8),salt=code(16),pass=trim(body.password,64),pHash=pass?await passwordHash(pass,salt):null;if(pass&&pass.length<8)return fail('Room passwords must be at least 8 characters.');if(await db.prepare('SELECT 1 FROM rooms WHERE name=? COLLATE NOCASE AND expires_at>? LIMIT 1').bind(name,created).first())return fail('That room name is already taken. Choose a different name.',409);
+   const roomId=code(),created=now(),name=trim(body.name,48)||`${['Cozy','Happy','Quiet','Sunny','Friendly'][Math.floor(Math.random()*5)]} ${['Corner','Club','Lounge','Room','Hideout'][Math.floor(Math.random()*5)]}`,creator=account?.username||trim(body.creatorName,24)||pickRoomName(),adminKey=code(8),salt=code(16),pass=trim(body.password,64),pHash=pass?await passwordHash(pass,salt):null;if(pass&&pass.length<8)return fail('Room passwords must be at least 8 characters.');if(await db.prepare('SELECT 1 FROM rooms WHERE name=? COLLATE NOCASE AND expires_at>? LIMIT 1').bind(name,created).first())return fail('That room name is already taken. Choose a different name.',409);
    const adminHash=await digest(adminKey);
    // Check the cap again inside the write so requests cannot create a sixth active guest room concurrently.
    const roomInserted="EXISTS (SELECT 1 FROM room_admins WHERE room_id=? AND visitor_id='__admin_key__' AND key_hash=?)";
@@ -345,11 +372,17 @@ if(path.length===2&&method==='GET'){
   if(path.length===3&&path[2]==='username'&&method==='PATCH'){
    const v=visitor(request),m=await member(db,request,id),account=await currentAccount(db,request);if(!m)return fail('Join this room first.',403);
    if(await db.prepare('SELECT 1 FROM muted WHERE room_id=? AND visitor_id=?').bind(id,v).first())return fail('You are muted in this room. You can still read messages.',403);
-   const b=await request.json(),displayName=trim(b.displayName,24);
-   if(displayName.length<2||/[\u0000-\u001f\u007f]/.test(displayName))return fail('Username must be 2–24 characters and cannot contain control characters.');
-   if(await isUsernameTaken(db,id,displayName,v,account?.id||null))return fail('That username is already in use in this room. Choose another.',409);
-   await db.batch([db.prepare('UPDATE members SET display_name=?,last_seen=? WHERE room_id=? AND visitor_id=?').bind(displayName,now(),id,v),db.prepare('UPDATE messages SET display_name=? WHERE room_id=? AND sender_id=?').bind(displayName,id,v)]);
-   await reserveRoomUsername(db,id,v,displayName);
+   const b=await request.json();
+   let displayName;
+   if(b.generate===true){
+    displayName=await reserveGeneratedName(db,id,v,true);
+   }else{
+    displayName=trim(b.displayName,24);
+    if(displayName.length<2||/[\u0000-\u001f\u007f]/.test(displayName))return fail('Username must be 2–24 characters and cannot contain control characters.');
+    if(await isUsernameTaken(db,id,displayName,v,account?.id||null))return fail('That username is already in use in this room. Choose another.',409);
+    await db.batch([db.prepare('UPDATE members SET display_name=?,last_seen=? WHERE room_id=? AND visitor_id=?').bind(displayName,now(),id,v),db.prepare('UPDATE messages SET display_name=? WHERE room_id=? AND sender_id=?').bind(displayName,id,v)]);
+    await reserveRoomUsername(db,id,v,displayName);
+   }
    await activity(db,id,`${m.display_name} changed their username to ${displayName}`);
    return json({ok:true,displayName});
   }
@@ -384,7 +417,7 @@ if(path.length===2&&method==='GET'){
     }
     const anonymous=!!b.anonymous&&!room.password_hash&&!account;
     let dn;
-    if(anonymous){dn=await reserveAnonymousName(db,id,v)}
+    if(anonymous){dn=await reserveGeneratedName(db,id,v)}
     else{
      const requested=account?.username||trim(b.displayName,24);
      if(requested){
@@ -392,7 +425,7 @@ if(path.length===2&&method==='GET'){
       dn=requested;
       await reserveRoomUsername(db,id,v,dn);
      }else{
-      dn=await reserveAnonymousName(db,id,v);
+      dn=await reserveGeneratedName(db,id,v);
      }
     }
     await db.prepare('INSERT INTO members(room_id,visitor_id,display_name,joined_at,last_seen) VALUES(?,?,?,?,?)').bind(id,v,dn,now(),now()).run();await activity(db,id,`${dn} joined the room`);await roomEvent(db,id,`${dn} joined the room`);
