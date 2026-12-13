@@ -1351,6 +1351,7 @@ public final class MainActivity extends Activity {
         chatHeader.addView(settingsActionBtn);
         chatHeader.addView(overflowAction(anchor -> {
             PopupMenu menu = new PopupMenu(this, anchor);
+            menu.getMenu().add(0, 8, 0, "Search messages");
             menu.getMenu().add(0, 1, 0, "Edit my username");
             menu.getMenu().add(0, 2, 1, "People here");
             menu.getMenu().add(0, 3, 2, "Room info & rules");
@@ -1367,6 +1368,7 @@ public final class MainActivity extends Activity {
                     case 5 -> openInBrowser(api.host() + "/?room=" + roomId);
                     case 6 -> showRoomSettingsDialog();
                     case 7 -> { busy = false; leaveRoom(true); }
+                    case 8 -> showMessageSearch();
                 }
                 return true;
             });
@@ -1729,6 +1731,49 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void showMessageSearch() {
+        JSONArray entries = currentThread == null ? null : currentThread.optJSONArray("messages");
+        Set<String> blocked = blockedSenders();
+        LinearLayout content = column();
+        content.setPadding(dp(18), dp(8), dp(18), dp(8));
+        EditText query = field("Search loaded messages", InputType.TYPE_CLASS_TEXT, 255);
+        content.addView(query);
+
+        TextView results = label("", 15, cInk());
+        results.setPadding(0, dp(8), 0, 0);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(results);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, dp(180)));
+
+        query.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String term = s.toString().trim().toLowerCase(Locale.ROOT);
+                if (term.isEmpty()) {
+                    results.setText("");
+                    return;
+                }
+                StringBuilder matches = new StringBuilder();
+                for (int i = 0; entries != null && i < entries.length(); i++) {
+                    JSONObject message = entries.optJSONObject(i);
+                    if (message == null || "event".equals(message.optString("kind"))) continue;
+                    if (!message.optBoolean("isMine") && blocked.contains(message.optString("senderId"))) continue;
+                    String name = message.optString("displayName");
+                    String body = message.optString("text");
+                    if (!name.toLowerCase(Locale.ROOT).contains(term)
+                        && !body.toLowerCase(Locale.ROOT).contains(term)) continue;
+                    if (matches.length() > 0) matches.append("\n\n");
+                    matches.append(name).append('\n').append(body.isEmpty() ? "GIF or sticker" : body);
+                }
+                results.setText(matches.length() == 0 ? "No matching messages." : matches.toString());
+                scroll.scrollTo(0, 0);
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        roomAwareDialog().setTitle("Search messages").setView(content)
+            .setNegativeButton("Close", null).show();
     }
 
     private void showOlderMessages(long before) {
@@ -3265,10 +3310,25 @@ public final class MainActivity extends Activity {
                 }
                 if (conn == null || conn.getResponseCode() != 200) throw new Exception("Download failed.");
                 File outFile = new File(getCacheDir(), "update.apk");
+                long totalBytes = conn.getContentLengthLong();
                 try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(outFile)) {
                     byte[] buf = new byte[8192];
                     int n;
-                    while ((n = in.read(buf)) != -1) fos.write(buf, 0, n);
+                    long downloaded = 0;
+                    int lastPercent = -1;
+                    while ((n = in.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                        downloaded += n;
+                        if (totalBytes <= 0) continue;
+                        int percent = Math.min(100, (int) (downloaded * 100.0 / totalBytes));
+                        if (percent == lastPercent) continue;
+                        lastPercent = percent;
+                        main.post(() -> {
+                            if (progress.isShowing()) {
+                                progress.setMessage(String.format(Locale.getDefault(), "%d%% downloaded", percent));
+                            }
+                        });
+                    }
                 }
                 main.post(() -> {
                     progress.dismiss();
