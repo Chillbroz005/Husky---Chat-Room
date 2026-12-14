@@ -2432,7 +2432,8 @@ public final class MainActivity extends Activity {
         void setReactionBadge(TextView reaction) {
             if (reaction == null) return;
             badge = reaction;
-            // Use the existing bottom margin for the badge hit area, without growing the row.
+            badge.setTranslationZ(content.getZ() + dp(1));
+            // Reuse the usual bottom margin and give the rest of the badge its own clearance.
             LinearLayout.LayoutParams row = (LinearLayout.LayoutParams) getLayoutParams();
             row.bottomMargin -= dp(3);
             addView(badge, new FrameLayout.LayoutParams(-2, -2));
@@ -2445,9 +2446,13 @@ public final class MainActivity extends Activity {
             if (badge != null) {
                 badge.measure(View.MeasureSpec.makeMeasureSpec(dp(96), View.MeasureSpec.AT_MOST),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-                height += dp(3);
+                height = reactionTop(height) + badge.getMeasuredHeight();
             }
             setMeasuredDimension(width, height);
+        }
+
+        private int reactionTop(int contentHeight) {
+            return contentHeight - dp(3);
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -2456,7 +2461,7 @@ public final class MainActivity extends Activity {
             if (badge == null) return;
             int badgeWidth = badge.getMeasuredWidth();
             int x = message.optBoolean("isMine") ? width - badgeWidth - dp(5) : dp(5);
-            int y = contentHeight - dp(7);
+            int y = reactionTop(contentHeight);
             int badgeBottom = y + badge.getMeasuredHeight();
             badge.layout(x, y, x + badgeWidth, badgeBottom);
             setTouchDelegate(new TouchDelegate(new Rect(Math.max(0, x), Math.max(0, y - dp(8)),
