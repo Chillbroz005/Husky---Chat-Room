@@ -11,4 +11,12 @@
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
+
+    <style name="Theme.Husky.NotificationDialog.Light" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#006B55</item>
+    </style>
+
+    <style name="Theme.Husky.NotificationDialog.Dark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#4ADBA8</item>
+    </style>
 </resources>

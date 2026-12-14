@@ -3398,9 +3398,12 @@ public final class MainActivity extends Activity {
 
     private void showNotificationsDialog() {
         ensureNotificationPermission(true);
+        int theme = isDarkMode() ? R.style.Theme_Husky_NotificationDialog_Dark
+            : R.style.Theme_Husky_NotificationDialog_Light;
+        AlertDialog.Builder notifications = roomAwareDialog(theme);
         LinearLayout box = column();
         box.setPadding(dp(18), dp(10), dp(18), dp(6));
-        CheckBox notifToggle = new CheckBox(this);
+        CheckBox notifToggle = new CheckBox(notifications.getContext());
         notifToggle.setText("Message notification alerts");
         notifToggle.setTextColor(cInk());
         notifToggle.setChecked(getPreferences(MODE_PRIVATE).getBoolean("notif_enabled", true));
@@ -3416,7 +3419,7 @@ public final class MainActivity extends Activity {
             HuskyNotifications.VibrationMode[] modes = HuskyNotifications.VibrationMode.values();
             String[] choices = new String[modes.length];
             for (int i = 0; i < modes.length; i++) choices[i] = modes[i].label;
-            roomAwareDialog()
+            roomAwareDialog(theme)
                 .setTitle("Notification vibration")
                 .setSingleChoiceItems(choices, HuskyNotifications.vibrationMode(this).ordinal(), (dialog, which) -> {
                     HuskyNotifications.setVibrationMode(this, modes[which]);
@@ -3427,7 +3430,7 @@ public final class MainActivity extends Activity {
                 .show();
         });
         box.addView(vibration);
-        CheckBox previews=new CheckBox(this);
+        CheckBox previews = new CheckBox(notifications.getContext());
         previews.setText("Show message previews");previews.setTextColor(cInk());
         previews.setChecked(getPreferences(MODE_PRIVATE).getBoolean("notif_preview",true));
         previews.setOnCheckedChangeListener((button,on)->{
@@ -3455,7 +3458,7 @@ public final class MainActivity extends Activity {
             postSystemNotification("Husky notification test", "Message previews and the selected sound are ready to test.");
             toast("Test sent. Check your notification shade.");
         }));
-        roomAwareDialog()
+        notifications
             .setTitle("Notifications")
             .setView(box)
             .setPositiveButton("Done", (d, w) -> showSettings())
@@ -4084,8 +4087,12 @@ public final class MainActivity extends Activity {
     }
 
     private AlertDialog.Builder roomAwareDialog() {
-        if (roomId == null || isEmulator()) return new AlertDialog.Builder(this);
-        return new AlertDialog.Builder(this) {
+        return roomAwareDialog(0);
+    }
+
+    private AlertDialog.Builder roomAwareDialog(int theme) {
+        if (roomId == null || isEmulator()) return new AlertDialog.Builder(this, theme);
+        return new AlertDialog.Builder(this, theme) {
             @Override public AlertDialog create() {
                 AlertDialog dialog = super.create();
                 dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
