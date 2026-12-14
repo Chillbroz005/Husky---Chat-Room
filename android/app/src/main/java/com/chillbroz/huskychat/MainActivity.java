@@ -164,6 +164,7 @@ public final class MainActivity extends Activity {
     private LinearLayout messages;
     private RoomSearch roomSearch;
     private FrameLayout chatFrame;
+    private Runnable closePeopleMenu;
     private LinearLayout chatTopBar;
     private View regularChatHeader;
     private View selectionHeader;
@@ -422,6 +423,7 @@ public final class MainActivity extends Activity {
     }
 
     private void lockCurrentScreen() {
+        if (closePeopleMenu != null) closePeopleMenu.run();
         finishScreenTransition();
         if (openingRoom) {
             showRooms();
@@ -499,6 +501,10 @@ public final class MainActivity extends Activity {
         }
         if (openingRoom) {
             showRooms();
+            return;
+        }
+        if (closePeopleMenu != null) {
+            closePeopleMenu.run();
             return;
         }
         if (screenBack != null) {
@@ -1580,7 +1586,7 @@ public final class MainActivity extends Activity {
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1 -> showRenameDialog();
-                    case 2 -> showPeopleScreen();
+                    case 2 -> showPeopleMenu(anchor);
                     case 3 -> showRoomInfoDialog();
                     case 4 -> shareInvite();
                     case 5 -> openInBrowser(api.host() + "/?room=" + roomId);
@@ -2313,6 +2319,7 @@ public final class MainActivity extends Activity {
             showRooms();
             return;
         }
+        boolean firstThread = currentThread == null;
         currentThread = data;
         if (roomLoadingBar.getVisibility() == View.VISIBLE) {
             roomLoadingBar.setVisibility(View.GONE);
@@ -2364,7 +2371,6 @@ public final class MainActivity extends Activity {
         }
         String snapshot = entries == null ? "[]" : entries.toString();
         if (snapshot.equals(rendered)) return;
-        boolean wasEmpty = rendered.isEmpty();
         rendered = snapshot;
         if (entries != null) {
             boolean incoming = false;
@@ -2531,6 +2537,20 @@ public final class MainActivity extends Activity {
         if (selectedBubble != null && selectedBubble.getParent() != messages) clearMessageSelection();
         if (roomSearch != null) {
             if (roomSearch.pattern != null) roomSearch.refresh(false);
+        } else if (firstThread) {
+            ScrollView openingThread = thread;
+            LinearLayout openingMessages = messages;
+            openingThread.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    openingThread.getViewTreeObserver().removeOnPreDrawListener(this);
+                    if (openingThread == thread && openingThread.isAttachedToWindow() && roomSearch == null) {
+                        // With layout complete, scroll directly before any messages are drawn.
+                        openingThread.scrollTo(0, Math.max(0, openingMessages.getBottom()
+                            + openingThread.getPaddingBottom() - openingThread.getHeight()));
+                    }
+                    return true;
+                }
+            });
         } else {
             thread.post(() -> {
                 if (roomSearch != null) return;
@@ -2964,14 +2984,22 @@ public final class MainActivity extends Activity {
             .show();
     }
 
-    private void showPeopleScreen() {
+    private void showPeopleMenu(View anchor) {
         if (currentThread == null) { toast("Loading members…"); return; }
         JSONArray membersArr = currentThread.optJSONArray("members");
         if (membersArr == null || membersArr.length() == 0) { toast("No members loaded."); return; }
+        if (closePeopleMenu != null) closePeopleMenu.run();
+        hideKeyboard();
         boolean isAdmin = "admin".equals(myRole);
         long nowMs = System.currentTimeMillis();
 
-        LinearLayout list = openScreen("People here (" + membersArr.length() + ")", "");
+        String title = "People here (" + membersArr.length() + ")";
+        LinearLayout list = column();
+        list.setPadding(dp(12), dp(8), dp(12), dp(8));
+        TextView heading = label(title, 15, cInk(), true);
+        heading.setAccessibilityHeading(true);
+        heading.setPadding(dp(4), dp(6), dp(4), dp(6));
+        list.addView(heading);
 
         for (int i = 0; i < membersArr.length(); i++) {
             JSONObject m = membersArr.optJSONObject(i);
@@ -2993,17 +3021,61 @@ public final class MainActivity extends Activity {
 
             if (isAdmin && !mName.equals(myDisplayName)) {
                 TextView mod = label("Manage", 13, cAccent(), true);
-                mod.setBackground(shape(cCard(), 8));
+                mod.setBackground(shape(cHomeSearch(), 8));
                 mod.setPadding(dp(10), dp(6), dp(10), dp(6));
+                mod.setMinHeight(dp(48));
+                mod.setGravity(Gravity.CENTER);
                 mod.setOnClickListener(v -> {
                     if (busy) return;
-                    navigateBack();
+                    closePeopleMenu.run();
                     showMemberModerationDialog(vId, mName, muted, "admin".equals(role), mCreator);
                 });
                 rowView.addView(mod);
             }
             list.addView(rowView);
         }
+
+        // Keep names in the chat window so they inherit the room's screenshot protection.
+        FrameLayout roomFrame = chatFrame;
+        int[] anchorPosition = new int[2];
+        int[] framePosition = new int[2];
+        anchor.getLocationInWindow(anchorPosition);
+        roomFrame.getLocationInWindow(framePosition);
+        int margin = dp(8);
+        int width = Math.min(dp(288), roomFrame.getWidth() - margin * 2);
+        int top = anchorPosition[1] - framePosition[1] + anchor.getHeight();
+        WindowInsets windowInsets = roomFrame.getRootWindowInsets();
+        int bottomInset = windowInsets == null ? 0 : windowInsets.getInsets(WindowInsets.Type.systemBars()).bottom;
+        int maxHeight = Math.min(dp(336), roomFrame.getHeight() - top - bottomInset - margin);
+        if (width <= 0 || maxHeight <= 0) return;
+        int left = anchorPosition[0] - framePosition[0] + anchor.getWidth() - width;
+
+        ScrollView panel = new ScrollView(this);
+        panel.setBackground(shape(cCard(), 12));
+        panel.setClipToOutline(true);
+        panel.setElevation(dp(8));
+        panel.setClickable(true);
+        panel.setAccessibilityPaneTitle(title);
+        panel.addView(list);
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST));
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setOnClickListener(v -> closePeopleMenu.run());
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(width, panel.getMeasuredHeight(),
+            Gravity.TOP | Gravity.LEFT);
+        position.topMargin = top;
+        position.leftMargin = Math.max(margin, Math.min(left, roomFrame.getWidth() - width - margin));
+        overlay.addView(panel, position);
+        View roomPage = roomFrame.getChildAt(0);
+        int accessibility = roomPage.getImportantForAccessibility();
+        roomPage.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        closePeopleMenu = () -> {
+            closePeopleMenu = null;
+            roomFrame.removeView(overlay);
+            roomPage.setImportantForAccessibility(accessibility);
+        };
+        roomFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void showMemberModerationDialog(String targetId, String name, boolean muted, boolean isTargetAdmin, boolean isTargetCreator) {
@@ -3389,10 +3461,7 @@ public final class MainActivity extends Activity {
 
         settings.addView(settingsRow("🔄", "Updates",
             "Current v" + BuildConfig.VERSION_NAME + " · Check GitHub releases",
-            () -> {
-                LinearLayout updates = openScreen("Updates", "Current v" + BuildConfig.VERSION_NAME);
-                updates.addView(waButton("Check for updates", true, () -> checkForUpdates(false)));
-            }));
+            () -> checkForUpdates(false)));
 
         settings.addView(settingsRow("🌐", "Open in browser",
             "Launch Husky web chat in your browser",
@@ -3400,12 +3469,9 @@ public final class MainActivity extends Activity {
 
         settings.addView(settingsRow("ℹ️", "About Husky",
             "Version " + BuildConfig.VERSION_NAME + " · Temporary private chats",
-            () -> {
-                LinearLayout about = openScreen("About Husky", "Version " + BuildConfig.VERSION_NAME);
-                about.addView(label("Temporary, private group chats.", 16, cInk()));
-                if (!roomTimingLog.isEmpty()) about.addView(waButton("Copy room timings", false,
-                    () -> copyText("Room timings", String.join("\n", roomTimingLog))));
-            }));
+            null));
+        if (!roomTimingLog.isEmpty()) settings.addView(waButton("Copy room timings", false,
+            () -> copyText("Room timings", String.join("\n", roomTimingLog))));
 
         settings.addView(space(14));
         settings.addView(waButton("Back to chats", true, this::navigateBack));
@@ -3449,7 +3515,7 @@ public final class MainActivity extends Activity {
         textCol.addView(label(title, 16, cInk(), true));
         textCol.addView(label(subtitle, 13, cMuted()));
         item.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1));
-        item.setOnClickListener(v -> onClick.run());
+        if (onClick != null) item.setOnClickListener(v -> onClick.run());
         return item;
     }
 
@@ -4321,6 +4387,7 @@ public final class MainActivity extends Activity {
     }
 
     private void setBaseScreen(View page) {
+        if (closePeopleMenu != null) closePeopleMenu.run();
         finishScreenTransition();
         FrameLayout host = new FrameLayout(this);
         host.addView(page, new FrameLayout.LayoutParams(-1, -1));
