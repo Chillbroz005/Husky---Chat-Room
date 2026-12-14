@@ -67,6 +67,7 @@ The web client uses WebSockets for room and room-list invalidation. The Android 
    - [`migrations/0010_account_email.sql`](../migrations/0010_account_email.sql) (email address for signup and email-based login)
    - [`migrations/0011_push_subscriptions.sql`](../migrations/0011_push_subscriptions.sql) (push subscription storage used by API cleanup)
    - [`migrations/0012_retention_archive.sql`](../migrations/0012_retention_archive.sql) (archive messages and registration records on deletion)
+   - [`migrations/0013_message_send_receipts.sql`](../migrations/0013_message_send_receipts.sql) (deduplicate retried Android sends)
 4. In your Pages project, open **Settings → Bindings**, add a D1 database binding, set its variable name to exactly `DB`, and select `gather-rooms`.
 
 Do not rerun a migration against a database where it has already been applied.

@@ -224,6 +224,42 @@ async function readRoomMessages(db,id,visitorId,accountId,{master=false,before=n
  };
 }
 
+// Deployments that receive the Android update before the migration initialize the same table on first use.
+const sendReceiptSchema = `CREATE TABLE IF NOT EXISTS message_send_receipts (
+  room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  sender_id TEXT NOT NULL,
+  client_send_id TEXT NOT NULL,
+  payload_hash TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  PRIMARY KEY (room_id, sender_id, client_send_id)
+) WITHOUT ROWID`;
+async function findSendReceipt(db,roomId,senderId,sendId){
+ const query=()=>db.prepare(`SELECT r.payload_hash,m.id,m.display_name,m.kind,m.text,m.gif_url,
+   m.created_at,m.edited_at,m.reply_to_id
+   FROM message_send_receipts r LEFT JOIN messages m ON m.id=r.message_id AND m.room_id=r.room_id
+   WHERE r.room_id=? AND r.sender_id=? AND r.client_send_id=?`).bind(roomId,senderId,sendId).first();
+ try{return await query()}
+ catch(error){
+  if(!/no such table: (?:main\.)?message_send_receipts\b/i.test(String(error)))throw error;
+  await db.prepare(sendReceiptSchema).run();
+  return query();
+ }
+}
+function replayMessage(receipt,payloadHash,senderId){
+ if(receipt.payload_hash!==payloadHash)return fail('This send ID is already in use.',409);
+ const message=receipt.id==null?null:{id:receipt.id,senderId,isMine:true,displayName:receipt.display_name,kind:receipt.kind,
+  text:receipt.text,gifUrl:receipt.gif_url,createdAt:receipt.created_at,editedAt:receipt.edited_at,
+  replyToId:receipt.reply_to_id,role:'member',reactions:[]};
+ return json({ok:true,replayed:true,message});
+}
+
+async function roomThread(db,room,v,accountId,member,isYourRoom) {
+ const {id}=room,master=member.isMaster,isAdmin=member.role==='admin';
+ const activitySql=master?'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id':'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id DESC LIMIT 40';
+ const [messagePage,members,activityRows,blockedRows]=await Promise.all([readRoomMessages(db,id,v,accountId,{master}),db.prepare('SELECT m.visitor_id,m.display_name,m.last_seen,ba.account_id AS member_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,CASE WHEN z.visitor_id IS NULL THEN 0 ELSE 1 END AS muted FROM members m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.visitor_id LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.visitor_id LEFT JOIN muted z ON z.room_id=m.room_id AND z.visitor_id=m.visitor_id WHERE m.room_id=? ORDER BY m.joined_at').bind(id).all(),isAdmin?db.prepare(activitySql).bind(id).all():Promise.resolve({results:[]}),master?db.prepare('SELECT visitor_id,created_at FROM blocked WHERE room_id=? ORDER BY created_at DESC').bind(id).all():Promise.resolve({results:[]})]);
+ return {idempotentSend:true,room:{...safeRoom(room,(members.results||[]).length),isYourRoom},member,...messagePage,members:(members.results||[]).map(x=>({visitorId:x.visitor_id,displayName:x.display_name,lastSeen:x.last_seen,role:x.is_admin||(isAdmin&&x.visitor_id===v)?'admin':'member',muted:!!x.muted,isCreator:x.visitor_id===room.creator_id||(!!room.creator_account_id&&x.member_account_id===room.creator_account_id)})),activity:(activityRows.results||[]).reverse(),blocked:(blockedRows.results||[]).map(x=>({visitorId:x.visitor_id,createdAt:x.created_at}))};
+}
+
 async function handleRequest({request,env,context}){
  if(!env.DB)return fail('Cloudflare D1 binding DB is missing. See README setup.',503);
  const db=env.DB.withSession('first-primary'),method=request.method,path=new URL(request.url).pathname.replace(/^\/api\/?/,'').split('/').filter(Boolean).map(decodeURIComponent),master=isMaster(request,env);
@@ -334,7 +370,7 @@ async function handleRequest({request,env,context}){
     db.prepare(`INSERT INTO messages(room_id,sender_id,display_name,kind,text,created_at) SELECT ?,?,'','event',?,? WHERE ${roomInserted}`).bind(roomId,'',`${creator} created the room`,created,roomId,adminHash)
    ]);
    if(!insertRoom.meta.changes)return guestLimitResponse();
-   return json({room:await publicRoom(db,roomId),adminKey,creatorName:creator},201);
+   return json({room:await publicRoom(db,roomId),adminKey,creatorName:creator,idempotentSend:true},201);
   }
   if(path[0]!=='rooms'||!path[1])return fail('Not found.',404);
   const id=path[1].toUpperCase(),room=await db.prepare('SELECT * FROM rooms WHERE id=? AND expires_at>?').bind(id,now()).first();if(!room)return fail('Room not found or expired.',404);
@@ -352,9 +388,8 @@ if(path.length===2&&method==='GET'){
    const v=visitor(request);
    if(before!==null)return json(await readRoomMessages(db,id,v,account?.id,{master,before}));
    const isAdmin=await admin(db,request,id,env);if(m)await db.prepare('UPDATE members SET last_seen=? WHERE room_id=? AND visitor_id=?').bind(now(),id,v).run();
-   const activitySql=master?'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id':'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id DESC LIMIT 40';
-   const [messagePage,members,activityRows,blockedRows]=await Promise.all([readRoomMessages(db,id,v,account?.id,{master}),db.prepare('SELECT m.visitor_id,m.display_name,m.last_seen,ba.account_id AS member_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,CASE WHEN z.visitor_id IS NULL THEN 0 ELSE 1 END AS muted FROM members m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.visitor_id LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.visitor_id LEFT JOIN muted z ON z.room_id=m.room_id AND z.visitor_id=m.visitor_id WHERE m.room_id=? ORDER BY m.joined_at').bind(id).all(),isAdmin?db.prepare(activitySql).bind(id).all():Promise.resolve({results:[]}),master?db.prepare('SELECT visitor_id,created_at FROM blocked WHERE room_id=? ORDER BY created_at DESC').bind(id).all():Promise.resolve({results:[]})]);
-   return json({room:{...safeRoom(room,(members.results||[]).length),isYourRoom},member:{displayName:m?.display_name||'',role:isAdmin?'admin':'member',isCreator:room.creator_id===v||(!!account&&room.creator_account_id===account.id)||(isAdmin&&await hasPrimaryKey(db,id,request.headers.get('X-Admin-Key')||'')),isMaster:master},...messagePage,members:(members.results||[]).map(x=>({visitorId:x.visitor_id,displayName:x.display_name,lastSeen:x.last_seen,role:x.is_admin||(isAdmin&&x.visitor_id===v)?'admin':'member',muted:!!x.muted,isCreator:x.visitor_id===room.creator_id||(!!room.creator_account_id&&x.member_account_id===room.creator_account_id)})),activity:(activityRows.results||[]).reverse(),blocked:(blockedRows.results||[]).map(x=>({visitorId:x.visitor_id,createdAt:x.created_at}))});
+   const membership={displayName:m?.display_name||'',role:isAdmin?'admin':'member',isCreator:isYourRoom||(isAdmin&&await hasPrimaryKey(db,id,request.headers.get('X-Admin-Key')||'')),isMaster:master};
+   return json(await roomThread(db,room,v,account?.id,membership,isYourRoom));
   }
   if(path.length===3&&path[2]==='invite'&&method==='GET'){
    if(!await admin(db,request,id,env))return fail('Only a room admin can generate an invite link.',403);
@@ -432,7 +467,10 @@ if(path.length===2&&method==='GET'){
    }else await db.prepare('UPDATE members SET last_seen=? WHERE room_id=? AND visitor_id=?').bind(now(),id,v).run();
    if(existing&&!explicitPassword&&!credential&&!suppliedInvite){
     const isAdmin=await admin(db,request,id,env);
-    return json({room:{...await publicRoom(db,id),isYourRoom:room.creator_id===v||isOwner},member:{displayName:existing.display_name,role:isAdmin?'admin':'member',isCreator:room.creator_id===v||isOwner,isMaster:false}});
+    const isYourRoom=room.creator_id===v||isOwner;
+    const membership={displayName:existing.display_name,role:isAdmin?'admin':'member',isCreator:isYourRoom,isMaster:false};
+    if(b.includeThread===true)return json(await roomThread(db,room,v,account?.id,membership,isYourRoom));
+    return json({room:{...await publicRoom(db,id),isYourRoom},member:membership});
    }
    const ownerAutoAdmin=isOwner&&!explicitPassword&&!inviteAuthorized;
    if(inviteAuthorized){
@@ -451,16 +489,63 @@ if(path.length===2&&method==='GET'){
      db.prepare('INSERT OR REPLACE INTO room_admins(room_id,visitor_id,key_hash) VALUES(?,?,?)').bind(id,`__member_only__:${v}`,await digest('member-only'))
     ]);
    }
-   const isAdmin=!inviteAuthorized&&(credentialIsAdmin||ownerAutoAdmin||joinMaster||(await admin(db,request,id,env))),isCreator=room.creator_id===v||(!!account&&room.creator_account_id===account.id)||(isAdmin&&await hasPrimaryKey(db,id,credential)),m=await member(db,request,id);return json({room:await publicRoom(db,id),member:{displayName:m.display_name,role:isAdmin?'admin':'member',isCreator,isMaster:joinMaster}});
+   const isAdmin=!inviteAuthorized&&(credentialIsAdmin||ownerAutoAdmin||joinMaster||(await admin(db,request,id,env))),isCreator=room.creator_id===v||(!!account&&room.creator_account_id===account.id)||(isAdmin&&await hasPrimaryKey(db,id,credential)),m=await member(db,request,id);const membership={displayName:m.display_name,role:isAdmin?'admin':'member',isCreator,isMaster:joinMaster};
+   if(b.includeThread===true)return json(await roomThread(db,room,v,account?.id,membership,room.creator_id===v||isOwner));
+   return json({room:await publicRoom(db,id),member:membership});
   }
   if(path.length===3&&path[2]==='leave'&&method==='POST'){const v=visitor(request),m=await member(db,request,id);if(m){await db.prepare('DELETE FROM members WHERE room_id=? AND visitor_id=?').bind(id,v).run();await activity(db,id,`${m.display_name} left the room`);await roomEvent(db,id,`${m.display_name} left the room`)}await db.batch([db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__invite_guest__:${v}`),db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__member_only__:${v}`)]);return json({ok:true})}
   if(path.length===3&&path[2]==='messages'&&method==='POST'){
-   const v=visitor(request),m=await member(db,request,id);if(!m)return fail('Join this room first.',403);if(await db.prepare('SELECT 1 FROM muted WHERE room_id=? AND visitor_id=?').bind(id,v).first())return fail('You are muted in this room. You can still read messages.',403);
+   const v=visitor(request),m=await member(db,request,id);
+   if(!m)return fail('Join this room first.',403);
+   const b=await request.json(),sendId=b.clientSendId??null;
+   if(sendId!==null&&(typeof sendId!=='string'||!/^[a-f0-9-]{36}$/.test(sendId)))return fail('Invalid send ID.');
+   const kind=b.kind==='gif'?'gif':'text',text=trim(b.text,255),replyToId=Number(b.replyToId)||null;
+   let gif='',payloadHash=null;
+   if(kind==='gif'){
+    try{const u=new URL(String(b.gifUrl||''));if(u.protocol!=='https:'||u.href.length>500)throw 0;gif=u.href}
+    catch{return fail('GIF URL must be a valid HTTPS link under 500 characters.')}
+   }
+   if(sendId!==null){
+    payloadHash=await digest(JSON.stringify([kind,text,gif,replyToId]));
+    const receipt=await findSendReceipt(db,id,v,sendId);
+    if(receipt)return replayMessage(receipt,payloadHash,v);
+   }
+   if(await db.prepare('SELECT 1 FROM muted WHERE room_id=? AND visitor_id=?').bind(id,v).first())return fail('You are muted in this room. You can still read messages.',403);
    const clientIp=request.headers.get('CF-Connecting-IP')||v;
    if(!await consumeRateLimit(db,'message_send_room_visitor',`${id}:${v}`,30,60*1000,id))return json({error:'You are sending messages too quickly. Please wait a minute and try again.'},429);
    if(!await consumeRateLimit(db,'message_send_room_ip',`${id}:${clientIp}`,90,60*1000,id))return json({error:'Too many messages from this network in this room. Please wait a minute and try again.'},429);
-   const b=await request.json(),kind=b.kind==='gif'?'gif':'text',text=trim(b.text,255);if(kind==='text'&&!text)return fail('Message cannot be empty.');let gif='';if(kind==='gif'){try{const u=new URL(String(b.gifUrl||''));if(u.protocol!=='https:'||u.href.length>500)throw 0;gif=u.href}catch{return fail('GIF URL must be a valid HTTPS link under 500 characters.')}}
-   const replyToId=Number(b.replyToId)||null;if(replyToId){const parent=await db.prepare('SELECT id FROM messages WHERE id=? AND room_id=? AND kind!=\'event\'').bind(replyToId,id).first();if(!parent)return fail('Reply target not found.',404)}const messageStamp=now();const inserted=await db.prepare('INSERT INTO messages(room_id,sender_id,display_name,kind,text,gif_url,created_at,reply_to_id) VALUES(?,?,?,?,?,?,?,?)').bind(id,v,m.display_name,kind,text,gif,messageStamp,replyToId).run();await queueRoomPush(context,sendRoomPush(db,env,id,inserted.meta?.last_row_id));const adminTagged=kind==='text'&&/(^|\s)@admin\b/i.test(text);if(adminTagged){await activity(db,id,`${m.display_name} tagged @admin`);await roomEvent(db,id,`${m.display_name} tagged @admin - room admins, please review`)}const creatorTagged=kind==='text'&&/(^|\s)@creator\b/i.test(text),creatorAlert=creatorTagged?await sendCreatorTelegram(db,env,request,id,room,m.display_name,text):'none';return json({ok:true,creatorAlert,message:{id:inserted.meta?.last_row_id,senderId:v,isMine:true,displayName:m.display_name,kind,text,gifUrl:gif,createdAt:messageStamp,replyToId,role:'member',reactions:[]}},201);
+   if(kind==='text'&&!text)return fail('Message cannot be empty.');
+   if(replyToId){
+    const parent=await db.prepare("SELECT id FROM messages WHERE id=? AND room_id=? AND kind!='event'").bind(replyToId,id).first();
+    if(!parent)return fail('Reply target not found.',404);
+   }
+   const messageStamp=now();
+   const columns='room_id,sender_id,display_name,kind,text,gif_url,created_at,reply_to_id';
+   const values=[id,v,m.display_name,kind,text,gif,messageStamp,replyToId];
+   let inserted;
+   if(sendId===null){
+    inserted=await db.prepare(`INSERT INTO messages(${columns}) VALUES(?,?,?,?,?,?,?,?)`).bind(...values).run();
+   }else{
+    [inserted]=await db.batch([
+     db.prepare(`INSERT INTO messages(${columns}) SELECT ?,?,?,?,?,?,?,?
+      WHERE NOT EXISTS (SELECT 1 FROM message_send_receipts WHERE room_id=? AND sender_id=? AND client_send_id=?)`)
+      .bind(...values,id,v,sendId),
+     db.prepare(`INSERT INTO message_send_receipts(room_id,sender_id,client_send_id,payload_hash,message_id)
+      SELECT ?,?,?,?,last_insert_rowid() WHERE changes()=1`).bind(id,v,sendId,payloadHash)
+    ]);
+    if(!inserted.meta?.changes){
+     const receipt=await findSendReceipt(db,id,v,sendId);
+     return receipt?replayMessage(receipt,payloadHash,v):fail('Room expired during send.',404);
+    }
+   }
+   const messageId=inserted.meta?.last_row_id;
+   await queueRoomPush(context,sendRoomPush(db,env,id,messageId));
+   const adminTagged=kind==='text'&&/(^|\s)@admin\b/i.test(text);
+   if(adminTagged){await activity(db,id,`${m.display_name} tagged @admin`);await roomEvent(db,id,`${m.display_name} tagged @admin - room admins, please review`)}
+   const creatorTagged=kind==='text'&&/(^|\s)@creator\b/i.test(text);
+   const creatorAlert=creatorTagged?await sendCreatorTelegram(db,env,request,id,room,m.display_name,text):'none';
+   return json({ok:true,creatorAlert,message:{id:messageId,senderId:v,isMine:true,displayName:m.display_name,
+    kind,text,gifUrl:gif,createdAt:messageStamp,replyToId,role:'member',reactions:[]}},201);
   }
   if(path.length===4&&path[2]==='messages'&&method==='PATCH'){
    const v=visitor(request),m=await member(db,request,id),account=await currentAccount(db,request);if(!m)return fail('Join this room first.',403);if(await db.prepare('SELECT 1 FROM muted WHERE room_id=? AND visitor_id=?').bind(id,v).first())return fail('You are muted in this room. You can still read messages.',403);const mid=Number(path[3]),row=await db.prepare('SELECT m.sender_id,m.kind,ba.account_id AS sender_account_id FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id WHERE m.id=? AND m.room_id=?').bind(mid,id).first();if(!row||row.kind==='event')return fail('Message not found.',404);if(row.sender_id!==v&&!(account&&row.sender_account_id===account.id))return fail('You can edit only your own messages.',403);const b=await request.json(),text=trim(b.text,255);if(!text)return fail('Message cannot be empty.');await db.prepare("UPDATE messages SET text=?,edited_at=? WHERE id=? AND room_id=?").bind(text,now(),mid,id).run();return json({ok:true});

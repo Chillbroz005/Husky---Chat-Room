@@ -27,6 +27,7 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -42,6 +43,7 @@ import android.text.style.CharacterStyle;
 import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
 import android.text.util.Linkify;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -49,6 +51,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewConfiguration;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -62,6 +65,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.NumberPicker;
 import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -88,6 +92,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -142,6 +147,14 @@ public final class MainActivity extends Activity {
     private ScrollView thread;
     private LinearLayout messages;
     private RoomSearch roomSearch;
+    private FrameLayout chatFrame;
+    private LinearLayout chatTopBar;
+    private View regularChatHeader;
+    private View selectionHeader;
+    private View selectionPicker;
+    private MessageBubble selectedBubble;
+    private boolean openingRoom;
+    private boolean joiningRoom;
     private EditText composer;
     private Button sendButton;
 
@@ -205,7 +218,10 @@ public final class MainActivity extends Activity {
     private String rendered = "";
     private final Map<Long, View> messageViews = new HashMap<>();
     private final Map<Long, String> messageViewKeys = new HashMap<>();
-    private View pendingSendView;
+    private final Map<String, List<PendingMessage>> pendingMessages = new HashMap<>();
+    private final Map<PendingMessage, View> pendingViews = new HashMap<>();
+    private String pendingRoomKey;
+    private boolean supportsSendRetry;
     private boolean sending;
     private long messageMutationVersion;
     private JSONObject currentThread;
@@ -377,6 +393,12 @@ public final class MainActivity extends Activity {
     }
 
     private void lockCurrentScreen() {
+        if (openingRoom) {
+            showRooms();
+        } else if (joiningRoom) {
+            joiningRoom = false;
+            busy = false;
+        }
         ViewGroup content = findViewById(android.R.id.content);
         View previous = content.getChildAt(0);
         LinearLayout previousRoot = root;
@@ -436,6 +458,14 @@ public final class MainActivity extends Activity {
     private void navigateBack() {
         if (!appUnlocked) {
             if (!moveTaskToBack(false)) finish();
+            return;
+        }
+        if (openingRoom) {
+            showRooms();
+            return;
+        }
+        if (selectedBubble != null) {
+            clearMessageSelection();
             return;
         }
         if (roomSearch != null) {
@@ -678,7 +708,12 @@ public final class MainActivity extends Activity {
         }
         getPreferences(MODE_PRIVATE).edit().putString("room_profile",profile).putString("push_account_key",profile).apply();
         HuskyPush.visibleRoom="";
+        clearMessageSelection();
+        openingRoom = false;
+        joiningRoom = false;
         roomSearch = null;
+        pendingRoomKey = null;
+        pendingViews.clear();
         roomId = null;
         roomAdminKey = "";
         myRole = "member";
@@ -1025,7 +1060,7 @@ public final class MainActivity extends Activity {
             item.setOnClickListener(v -> {
                 if (busy) return;
                 if (locked && !isYourRoom && !room.optBoolean("isJoined")) showJoinDialog(code, true);
-                else joinRoom(code, "", signedInAccount ? username : "");
+                else joinRoom(code, "", signedInAccount ? username : "", name);
             });
             item.setOnLongClickListener(v -> { showRoomActions(room); return true; });
             item.setOnTouchListener(new View.OnTouchListener() {
@@ -1254,31 +1289,86 @@ public final class MainActivity extends Activity {
     }
 
     private void joinRoom(String rawCode, String password, String displayName) {
+        joinRoom(rawCode, password, displayName, "Room " + rawCode);
+    }
+
+    private void joinRoom(String rawCode, String password, String displayName, String title) {
+        if (busy || destroyed) return;
         String code = rawCode.toUpperCase(Locale.ROOT);
         if (!code.matches("[A-Z0-9]{6}")) {
             toast("Enter a valid 6-character room code.");
             return;
         }
+        long started = SystemClock.elapsedRealtime();
+        boolean showLoading = roomId == null;
+        if (showLoading) {
+            simpleScreen(title, "Opening room…");
+            ProgressBar indicator = new ProgressBar(this);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(30), dp(30));
+            size.gravity = Gravity.CENTER_HORIZONTAL;
+            root.addView(indicator, size);
+            root.addView(waButton("Cancel", false, this::navigateBack));
+            openingRoom = true;
+        }
         boolean anonymous = !signedInAccount && displayName.isEmpty() && password.isEmpty();
-        JSONObject body = json("password", password, "displayName", displayName, "anonymous", anonymous);
+        JSONObject body = json("password", password, "displayName", displayName, "anonymous", anonymous,
+            "includeThread", true);
         String headerKey = password.isEmpty() ? null : password;
-        runSilent(() -> api.request("POST", "rooms/" + code + "/join", body, headerKey), data -> {
-            JSONObject mem = data.optJSONObject("member");
-            roomAdminKey = (mem != null && "admin".equals(mem.optString("role")) && headerKey != null) ? headerKey : "";
-            enterRoom(data, false);
-        }, this::showErrorToast);
+        int version = viewVersion;
+        joiningRoom = true;
+        busy = true;
+        requests.execute(() -> {
+            try {
+                JSONObject data = api.request("POST", "rooms/" + code + "/join", body, headerKey);
+                long received = SystemClock.elapsedRealtime();
+                main.post(() -> {
+                    if (destroyed || version != viewVersion) return;
+                    busy = false;
+                    joiningRoom = false;
+                    openingRoom = false;
+                    JSONObject mem = data.optJSONObject("member");
+                    roomAdminKey = (mem != null && "admin".equals(mem.optString("role")) && headerKey != null)
+                        ? headerKey : "";
+                    enterRoom(data, false);
+                    if (BuildConfig.DEBUG && data.has("messages") && code.equals(roomId)) {
+                        ScrollView openingThread = thread;
+                        openingThread.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                            @Override public boolean onPreDraw() {
+                                openingThread.getViewTreeObserver().removeOnPreDrawListener(this);
+                                Log.d("HuskyRoom", "Join and history: " + (received - started)
+                                    + " ms, first draw: " + (SystemClock.elapsedRealtime() - started) + " ms");
+                                return true;
+                            }
+                        });
+                    }
+                    openPendingNotificationRoom();
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (destroyed || version != viewVersion) return;
+                    busy = false;
+                    joiningRoom = false;
+                    openingRoom = false;
+                    if (showLoading) showRooms();
+                    showErrorToast(error);
+                    openPendingNotificationRoom();
+                });
+            }
+        });
     }
 
     // =========================================================================
     // WHATSAPP-STYLE CHAT ROOM SCREEN
     // =========================================================================
     private void enterRoom(JSONObject data, boolean justCreated) {
-        roomsVisible=false;
+        clearMessageSelection();
         JSONObject room = data.optJSONObject("room");
         if (room == null || !room.optString("id").matches("[A-Z0-9]{6}")) {
             toast("The server did not return a valid room.");
+            if (roomId == null) showRooms();
             return;
         }
+        roomsVisible = false;
         roomId = room.optString("id");
         getPreferences(MODE_PRIVATE).edit().putString("room_profile",accountKey()).apply();
         RoomState.reconcile(this,room);
@@ -1299,8 +1389,10 @@ public final class MainActivity extends Activity {
         roomSearch = null;
         messageViews.clear();
         messageViewKeys.clear();
-        pendingSendView = null;
-        sending = false;
+        pendingRoomKey = accountKey() + "|" + roomId;
+        pendingViews.clear();
+        supportsSendRetry = data.optBoolean("idempotentSend");
+        sending = pendingMessages.getOrDefault(pendingRoomKey, List.of()).stream().anyMatch(message -> message.inFlight);
         notificationMessageIds.clear();
         notificationBaselineReady = false;
         currentThread = null;
@@ -1316,6 +1408,8 @@ public final class MainActivity extends Activity {
         topBar.setBackgroundColor(cBar());
         LinearLayout chatHeader = row();
         topBar.addView(chatHeader);
+        chatTopBar = topBar;
+        regularChatHeader = chatHeader;
 
         String roomName = room.optString("name", roomId);
         TextView avatar = new TextView(this);
@@ -1401,6 +1495,7 @@ public final class MainActivity extends Activity {
 
         thread = new ScrollView(this);
         thread.setFillViewport(true);
+        thread.setOnScrollChangeListener((v, x, y, oldX, oldY) -> positionReactionPicker());
         messages = column();
         messages.setPadding(dp(10), dp(10), dp(10), dp(10));
         messages.setGravity(Gravity.BOTTOM);
@@ -1489,14 +1584,23 @@ public final class MainActivity extends Activity {
 
         applyEdgeToEdgeInsets(page, topBar, 14, 8, 14, 8);
         setChatCaptureProtected(true);
-        setContentView(page);
+        chatFrame = new FrameLayout(this);
+        chatFrame.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(chatFrame);
         page.setAlpha(0f);
         page.setTranslationX(dp(24));
         page.animate().alpha(1f).translationX(0f).setDuration(170).start();
         page.requestApplyInsets();
 
         applySharedText();
-        scheduleRefresh();
+        if (data.optJSONArray("messages") != null && data.optJSONObject("member") != null) {
+            displayThread(data);
+            main.removeCallbacks(refresh);
+            main.postDelayed(refresh, HuskyPush.registered(this, roomId) ? 20000 : 4000);
+        } else {
+            appendPendingMessages();
+            scheduleRefresh();
+        }
     }
 
     private LinearLayout buildPickerDrawer() {
@@ -1703,12 +1807,9 @@ public final class MainActivity extends Activity {
     }
 
     private void sendMedia(String gifUrl) {
-        if (roomId == null) return;
-        String code = roomId;
-        String key = roomAdminKey;
+        if (roomId == null || sending || !composer.isEnabled()) return;
         if (pickerDrawer != null) pickerDrawer.setVisibility(View.GONE);
-        run(() -> api.request("POST", "rooms/" + code + "/messages", json("kind", "gif", "gifUrl", gifUrl, "text", ""), key),
-            res -> { rendered = ""; refreshChat(); }, this::showErrorToast);
+        appendPendingSend(new PendingMessage("gif", "", gifUrl, 0));
     }
 
     private void scheduleRefresh() {
@@ -1973,6 +2074,7 @@ public final class MainActivity extends Activity {
             return;
         }
         currentThread = data;
+        supportsSendRetry = data.optBoolean("idempotentSend", supportsSendRetry);
         olderMessagesBefore = data.optLong("olderBefore", 0);
         olderMessagesButton.setVisibility(olderMessagesBefore > 0 ? View.VISIBLE : View.GONE);
         myRole = mem.optString("role", "member");
@@ -2100,7 +2202,7 @@ public final class MainActivity extends Activity {
                 boolean mine = message.optBoolean("isMine");
                 if (!mine && blocked.contains(message.optString("senderId"))) continue;
 
-                LinearLayout bubble = column();
+                MessageBubble bubble = new MessageBubble(message, touchSlop);
                 bubble.setBackground(shape(mine ? cOutgoing() : cCard(), 14));
                 bubble.setElevation(dp(1));
                 bubble.setPadding(dp(11), dp(7), dp(11), dp(6));
@@ -2152,38 +2254,34 @@ public final class MainActivity extends Activity {
                 }
                 bubble.setTag(new SearchableMessage(messageId, sender, senderView, bodyView));
 
-                JSONArray reactions = message.optJSONArray("reactions");
-                if (reactions != null && reactions.length() > 0) {
-                    LinearLayout reactRow = row();
-                    for (int r = 0; r < reactions.length(); r++) {
-                        JSONObject rx = reactions.optJSONObject(r);
-                        if (rx == null || rx.optInt("count") <= 0) continue;
-                        String emoji = rx.optString("emoji");
-                        TextView chip = label(emoji + " " + rx.optInt("count"), 11, cInk());
-                        chip.setBackground(shape(0x12000000, 10));
-                        chip.setPadding(dp(6), dp(2), dp(6), dp(2));
-                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-                        clp.rightMargin = dp(4);
-                        chip.setOnClickListener(v -> toggleReaction(message.optLong("id"), emoji));
-                        reactRow.addView(chip, clp);
-                    }
-                    bubble.addView(space(3));
-                    bubble.addView(reactRow);
+                LinearLayout footer = row();
+                footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                TextView reactionBadge = reactionBadge(message);
+                if (!mine && reactionBadge != null) {
+                    footer.addView(reactionBadge);
+                    footer.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
                 }
-
                 if (message.optLong("createdAt") > 0) {
                     String stamp = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(message.optLong("createdAt")))
                         + (message.optLong("editedAt") > 0 ? " · edited" : "");
                     TextView time = label(stamp, 13, cMuted());
                     time.setGravity(Gravity.END);
-                    bubble.addView(time);
+                    footer.addView(time);
                 }
+                if (mine) {
+                    TextView sent = label("✓", 13, cMuted());
+                    sent.setPadding(dp(4), 0, 0, 0);
+                    sent.setContentDescription("Sent");
+                    footer.addView(sent);
+                }
+                if (mine && reactionBadge != null) footer.addView(reactionBadge);
+                if (footer.getChildCount() > 0) bubble.addView(footer);
 
-                attachWhatsAppSwipeAndHold(bubble, message, touchSlop);
                 rememberMessageView(messageId, viewKey, bubble, messageIndex++);
             }
         }
-        if (pendingSendView != null) placeMessageView(pendingSendView, messages.getChildCount());
+        appendPendingMessages();
+        if (selectedBubble != null && selectedBubble.getParent() != messages) clearMessageSelection();
         if (roomSearch != null) {
             if (roomSearch.pattern != null) roomSearch.refresh(false);
         } else {
@@ -2208,53 +2306,236 @@ public final class MainActivity extends Activity {
         placeMessageView(view, index);
     }
 
-    private void attachWhatsAppSwipeAndHold(View bubble, JSONObject message, int touchSlop) {
-        bubble.setOnClickListener(v -> showQuickReactionBar(message));
-        bubble.setOnLongClickListener(v -> { showMessageActions(message); return true; });
-        bubble.setOnTouchListener(new View.OnTouchListener() {
-            float downX, downY;
-            boolean swiping, buzzed;
+    private TextView reactionBadge(JSONObject message) {
+        JSONArray reactions = message.optJSONArray("reactions");
+        if (reactions == null || reactions.length() == 0) return null;
+        List<String> emojis = new ArrayList<>();
+        List<String> counts = new ArrayList<>();
+        int total = 0;
+        for (int i = 0; i < reactions.length(); i++) {
+            JSONObject reaction = reactions.optJSONObject(i);
+            if (reaction == null || reaction.optInt("count") <= 0) continue;
+            String emoji = reaction.optString("emoji");
+            int count = reaction.optInt("count");
+            emojis.add(emoji);
+            counts.add(emoji + " " + count);
+            total += count;
+        }
+        if (emojis.isEmpty()) return null;
+        String summary = String.join(" ", emojis.subList(0, Math.min(2, emojis.size())));
+        if (total > 1) summary += " " + total;
+        TextView badge = label(summary, 11, cInk());
+        badge.setBackground(shape(cEvent(), 10));
+        badge.setPadding(dp(5), 0, dp(5), 0);
+        badge.setTranslationY(dp(4));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, -2);
+        size.setMargins(dp(4), 0, dp(4), 0);
+        badge.setLayoutParams(size);
+        badge.setContentDescription(total + " reactions. Tap to view or change.");
+        badge.setOnClickListener(v -> {
+            if (emojis.size() == 1) toggleReaction(message.optLong("id"), emojis.get(0));
+            else roomAwareDialog().setTitle("Reactions").setItems(counts.toArray(new String[0]),
+                (dialog, which) -> toggleReaction(message.optLong("id"), emojis.get(which))).show();
+        });
+        return badge;
+    }
 
-            @Override public boolean onTouch(View v, MotionEvent ev) {
-                switch (ev.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN -> {
-                        downX = ev.getRawX();
-                        downY = ev.getRawY();
-                        swiping = false;
-                        buzzed = false;
+    private final class MessageBubble extends LinearLayout {
+        private final JSONObject message;
+        private final int touchSlop;
+        private final Runnable hold = this::performLongClick;
+        private float downX;
+        private float downY;
+        private boolean swiping;
+        private boolean held;
+        private boolean buzzed;
+
+        MessageBubble(JSONObject message, int touchSlop) {
+            super(MainActivity.this);
+            this.message = message;
+            this.touchSlop = touchSlop;
+            setOrientation(VERTICAL);
+            setOnClickListener(view -> showQuickReactionBar(message));
+            setOnLongClickListener(view -> {
+                if (!held && !swiping) {
+                    held = true;
+                    selectMessage(this);
+                }
+                return true;
+            });
+        }
+
+        private void cancelChildGesture(MotionEvent event) {
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    swiping = held = buzzed = false;
+                    animate().cancel();
+                    setTranslationX(0f);
+                    postDelayed(hold, ViewConfiguration.getLongPressTimeout());
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    float dx = event.getRawX() - downX;
+                    float dy = event.getRawY() - downY;
+                    if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) {
+                        removeCallbacks(hold);
+                        cancelLongPress();
                     }
-                    case MotionEvent.ACTION_MOVE -> {
-                        float dx = ev.getRawX() - downX;
-                        float dy = ev.getRawY() - downY;
-                        if (!swiping && dx > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.4f) {
-                            swiping = true;
-                            v.getParent().requestDisallowInterceptTouchEvent(true);
-                        }
-                        if (swiping) {
-                            float tx = Math.max(0f, Math.min(dp(64), dx));
-                            v.setTranslationX(tx);
-                            if (!buzzed && tx >= dp(40)) {
-                                buzzed = true;
-                                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                            }
-                            return true;
-                        }
+                    if (!swiping && dx > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                        swiping = true;
+                        cancelChildGesture(event);
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                        clearMessageSelection();
                     }
-                    case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (swiping) {
-                            boolean trigger = v.getTranslationX() >= dp(40);
-                            v.animate().translationX(0f).setDuration(140).start();
-                            v.getParent().requestDisallowInterceptTouchEvent(false);
-                            if (trigger && ev.getActionMasked() == MotionEvent.ACTION_UP) {
-                                startReply(message);
-                            }
-                            return true;
+                    if (swiping) {
+                        float offset = Math.max(0f, Math.min(dp(64), dx));
+                        setTranslationX(offset);
+                        if (!buzzed && offset >= dp(40)) {
+                            buzzed = true;
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                         }
+                        return true;
                     }
                 }
-                return false;
+                case MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(hold);
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(hold);
+                    if (swiping) {
+                        boolean reply = event.getActionMasked() == MotionEvent.ACTION_UP && getTranslationX() >= dp(40);
+                        animate().translationX(0f).setDuration(140).start();
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                        swiping = false;
+                        if (reply) startReply(message);
+                        return true;
+                    }
+                    if (held && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                        cancelChildGesture(event);
+                        return true;
+                    }
+                }
             }
-        });
+            return super.dispatchTouchEvent(event);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(hold);
+            super.onDetachedFromWindow();
+        }
+    }
+
+    private void selectMessage(MessageBubble bubble) {
+        if (roomSearch != null) roomSearch.close();
+        clearMessageSelection();
+        selectedBubble = bubble;
+        bubble.setForeground(shape(0x3325d366, 14));
+        JSONObject message = bubble.message;
+        long id = message.optLong("id");
+        boolean mine = message.optBoolean("isMine");
+        LinearLayout toolbar = row();
+        toolbar.addView(selectionAction("←", "Clear selection", this::clearMessageSelection));
+        toolbar.addView(label("1 selected", 15, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
+        if (mine && "text".equals(message.optString("kind", "text"))) {
+            toolbar.addView(selectionAction("Edit", "Edit message", () -> {
+                clearMessageSelection();
+                showEditMessageDialog(id, message.optString("text"));
+            }));
+        }
+        if (mine || "admin".equals(myRole)) {
+            toolbar.addView(selectionAction("Delete", "Delete message", () -> {
+                clearMessageSelection();
+                confirmMessageDeletion(id);
+            }));
+        }
+        regularChatHeader.setVisibility(View.GONE);
+        selectionHeader = toolbar;
+        chatTopBar.addView(toolbar);
+
+        LinearLayout picker = row();
+        picker.setBackground(shape(cCard(), 20));
+        picker.setElevation(dp(6));
+        for (String emoji : REACTIONS) {
+            TextView option = label(emoji, 20, cInk());
+            option.setGravity(Gravity.CENTER);
+            option.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(44)));
+            option.setContentDescription("React " + emoji);
+            option.setOnClickListener(v -> {
+                clearMessageSelection();
+                toggleReaction(id, emoji);
+            });
+            picker.addView(option);
+        }
+        selectionPicker = picker;
+        picker.setAlpha(0f);
+        chatFrame.addView(picker, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT));
+        picker.post(this::positionReactionPicker);
+    }
+
+    private TextView selectionAction(String title, String description, Runnable action) {
+        TextView view = label(title, 15, WHITE, true);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(10), 0, dp(10), 0);
+        view.setMinWidth(dp(48));
+        view.setMinHeight(dp(48));
+        view.setContentDescription(description);
+        view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private void positionReactionPicker() {
+        if (selectedBubble == null || selectionPicker == null || selectionPicker.getWidth() == 0) return;
+        int[] offset = new int[2];
+        int[] anchor = new int[2];
+        int[] viewport = new int[2];
+        chatFrame.getLocationInWindow(offset);
+        selectedBubble.getLocationInWindow(anchor);
+        thread.getLocationInWindow(viewport);
+        int top = viewport[1] - offset[1];
+        int bottom = top + thread.getHeight();
+        int bubbleTop = anchor[1] - offset[1];
+        int bubbleBottom = bubbleTop + selectedBubble.getHeight();
+        if (bubbleBottom <= top || bubbleTop >= bottom) {
+            selectionPicker.setVisibility(View.INVISIBLE);
+            return;
+        }
+        int height = selectionPicker.getHeight();
+        int x = anchor[0] - offset[0] + (selectedBubble.getWidth() - selectionPicker.getWidth()) / 2;
+        int y = bubbleTop - height - dp(3);
+        if (y < top) y = Math.min(bubbleBottom + dp(3), bottom - height);
+        selectionPicker.setTranslationX(Math.max(0, Math.min(x, chatFrame.getWidth() - selectionPicker.getWidth())));
+        selectionPicker.setTranslationY(Math.max(top, y));
+        selectionPicker.setAlpha(1f);
+        selectionPicker.setVisibility(View.VISIBLE);
+    }
+
+    private void clearMessageSelection() {
+        if (selectedBubble == null) return;
+        selectedBubble.setForeground(null);
+        selectedBubble = null;
+        chatFrame.removeView(selectionPicker);
+        chatTopBar.removeView(selectionHeader);
+        selectionPicker = null;
+        selectionHeader = null;
+        regularChatHeader.setVisibility(View.VISIBLE);
+    }
+
+    private void confirmMessageDeletion(long messageId) {
+        String code = roomId, key = roomAdminKey;
+        roomAwareDialog().setTitle("Delete message?")
+            .setMessage("This removes the message for everyone in the room.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete", (dialog, which) -> {
+                if (!code.equals(roomId)) return;
+                run(() -> api.request("DELETE", "rooms/" + code + "/messages/" + messageId, null, key),
+                    data -> { rendered = ""; refreshChat(); }, this::showErrorToast);
+            }).show();
     }
 
     private void startReply(JSONObject message) {
@@ -2274,7 +2555,11 @@ public final class MainActivity extends Activity {
         LinearLayout reactBar = row();
         reactBar.setGravity(Gravity.CENTER_HORIZONTAL);
         reactBar.setPadding(dp(12), dp(14), dp(12), dp(14));
-        AlertDialog dialog = roomAwareDialog().setView(reactBar).create();
+        AlertDialog.Builder builder = roomAwareDialog().setView(reactBar);
+        if (!message.optBoolean("isMine")) {
+            builder.setNeutralButton("Safety options", (dialog, which) -> showMessageSafetyOptions(message));
+        }
+        AlertDialog dialog = builder.create();
         for (String emoji : REACTIONS) {
             TextView btn = new TextView(this);
             btn.setText(emoji);
@@ -2289,11 +2574,10 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void showMessageActions(JSONObject message) {
+    private void showMessageSafetyOptions(JSONObject message) {
         long msgId = message.optLong("id");
         boolean mine = message.optBoolean("isMine");
         String sender = message.optString("senderId");
-        boolean isAdmin = "admin".equals(myRole);
 
         LinearLayout sheet = column();
         sheet.setPadding(dp(16), dp(10), dp(16), dp(8));
@@ -2301,20 +2585,6 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = roomAwareDialog().setTitle("Message options").setView(sheet)
             .setNegativeButton("Close", null).create();
 
-        if (mine && "text".equals(message.optString("kind", "text"))) {
-            sheet.addView(waButton("Edit message", true, () -> {
-                dialog.dismiss();
-                showEditMessageDialog(msgId, message.optString("text", ""));
-            }));
-        }
-        if (mine || isAdmin) {
-            sheet.addView(space(6));
-            sheet.addView(waButton("Delete message", false, () -> {
-                dialog.dismiss();
-                run(() -> api.request("DELETE", "rooms/" + roomId + "/messages/" + msgId, null, roomAdminKey),
-                    d -> { rendered = ""; refreshChat(); }, this::showErrorToast);
-            }));
-        }
         if (!mine) {
             sheet.addView(space(6));
             sheet.addView(waButton("Report message", false, () -> {
@@ -2634,66 +2904,163 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final class PendingMessage {
+        final String id = UUID.randomUUID().toString();
+        final String kind;
+        final String text;
+        final String gifUrl;
+        final long replyToId;
+        final long createdAt = System.currentTimeMillis();
+        boolean inFlight;
+        boolean safeToRetry = true;
+
+        PendingMessage(String kind, String text, String gifUrl, long replyToId) {
+            this.kind = kind;
+            this.text = text;
+            this.gifUrl = gifUrl;
+            this.replyToId = replyToId;
+        }
+    }
+
     private void send() {
-        if (sending || roomId == null) return;
-        String draft = composer.getText().toString();
-        String text = draft.trim();
+        if (sending || roomId == null || !composer.isEnabled()) return;
+        String text = composer.getText().toString().trim();
         if (text.isEmpty()) return;
-        String code = roomId, key = roomAdminKey;
-        long rId = replyToId;
-        EditText activeComposer = composer;
+        PendingMessage message = new PendingMessage("text", text, "", replyToId);
+        composer.setText("");
+        clearReply();
+        appendPendingSend(message);
+    }
+
+    private void appendPendingSend(PendingMessage message) {
+        pendingMessages.computeIfAbsent(pendingRoomKey, ignored -> new ArrayList<>()).add(message);
+        submitPendingMessage(message);
+        ScrollView activeThread = thread;
+        activeThread.post(() -> {
+            if (activeThread == thread) activeThread.fullScroll(View.FOCUS_DOWN);
+        });
+    }
+
+    private void appendPendingMessages() {
+        if (pendingRoomKey == null) return;
+        for (PendingMessage message : pendingMessages.getOrDefault(pendingRoomKey, List.of())) {
+            View view = pendingViews.computeIfAbsent(message, this::pendingBubble);
+            placeMessageView(view, messages.getChildCount());
+        }
+    }
+
+    private View pendingBubble(PendingMessage message) {
+        LinearLayout bubble = column();
+        bubble.setBackground(shape(cOutgoing(), 14));
+        bubble.setPadding(dp(11), dp(7), dp(11), dp(6));
+        bubble.setLayoutParams(bubbleLayout(true));
+        bubble.addView(label("gif".equals(message.kind) ? "GIF / Sticker" : message.text, 15, cInk()));
+        LinearLayout footer = row();
+        footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        String timestamp = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(message.createdAt));
+        footer.addView(label(timestamp, 13, cMuted()));
+        TextView state = label(message.inFlight ? "◷" : "!", 16, message.inFlight ? cMuted() : cDanger(), true);
+        state.setPadding(dp(8), 0, dp(3), 0);
+        state.setContentDescription(message.inFlight ? "Sending" : message.safeToRetry
+            ? "Send failed. Tap to retry." : "Delivery unconfirmed. Tap for options.");
+        if (!message.inFlight) {
+            View.OnClickListener retry = view -> {
+                if (sending || !composer.isEnabled()) return;
+                if (message.safeToRetry) submitPendingMessage(message);
+                else roomAwareDialog().setTitle("Delivery unconfirmed")
+                    .setMessage("Check the room for this message before sending it again.")
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Copy", (dialog, which) -> copyPendingMessage(message)).show();
+            };
+            state.setOnClickListener(retry);
+            bubble.setOnClickListener(retry);
+            bubble.setOnLongClickListener(view -> {
+                copyPendingMessage(message);
+                return true;
+            });
+        }
+        footer.addView(state);
+        bubble.addView(footer);
+        return bubble;
+    }
+
+    private void copyPendingMessage(PendingMessage message) {
+        copyText("Message", "gif".equals(message.kind) ? message.gifUrl : message.text);
+    }
+
+    private void replacePendingBubble(PendingMessage message) {
+        View previous = pendingViews.remove(message);
+        if (previous != null) {
+            int index = messages.indexOfChild(previous);
+            if (index >= 0) {
+                messages.removeViewAt(index);
+                View replacement = pendingBubble(message);
+                pendingViews.put(message, replacement);
+                placeMessageView(replacement, index);
+                return;
+            }
+        }
+        appendPendingMessages();
+    }
+
+    private void submitPendingMessage(PendingMessage message) {
+        if (roomId == null || pendingRoomKey == null || sending || message.inFlight) return;
+        String code = roomId, key = roomAdminKey, roomKey = pendingRoomKey;
+        boolean receiptSupported = supportsSendRetry;
+        message.inFlight = true;
         sending = true;
         sendButton.setEnabled(false);
-        LinearLayout pending = column();
-        pending.setBackground(shape(cOutgoing(), 14));
-        pending.setPadding(dp(11), dp(7), dp(11), dp(6));
-        pending.setLayoutParams(bubbleLayout(true));
-        pending.addView(label(text, 15, cInk()));
-        pending.addView(label("Sending…", 13, cMuted()));
-        pendingSendView = pending;
-        messages.addView(pending);
-        thread.post(() -> thread.fullScroll(View.FOCUS_DOWN));
-        JSONObject body = rId > 0
-            ? json("text", text, "kind", "text", "replyToId", rId)
-            : json("text", text, "kind", "text");
+        replacePendingBubble(message);
+        JSONObject body = json("text", message.text, "kind", message.kind, "gifUrl", message.gifUrl,
+            "replyToId", message.replyToId, "clientSendId", message.id);
         requests.execute(() -> {
             try {
                 JSONObject response = api.request("POST", "rooms/" + code + "/messages", body, key);
-                main.post(() -> {
-                    if (destroyed || activeComposer != composer || !code.equals(roomId)) return;
-                    sending = false;
-                    if (pendingSendView != null) messages.removeView(pendingSendView);
-                    pendingSendView = null;
-                    if (draft.contentEquals(activeComposer.getText()) && replyToId == rId) {
-                        activeComposer.setText("");
-                        clearReply();
-                    }
-                    sendButton.setEnabled(true);
-                    messageMutationVersion++;
-                    if (!appUnlocked) return;
-                    JSONObject confirmed = response.optJSONObject("message");
-                    if (confirmed != null && currentThread != null) {
-                        JSONArray items = currentThread.optJSONArray("messages");
-                        boolean present = false;
-                        if (items != null) {
-                            for (int i = 0; i < items.length(); i++)
-                                if (items.optJSONObject(i) != null && items.optJSONObject(i).optLong("id") == confirmed.optLong("id")) present = true;
-                            if (!present) items.put(confirmed);
-                            displayThread(currentThread);
-                        } else refreshChat();
-                    } else refreshChat();
-                });
+                if (!response.optBoolean("ok")) throw new IllegalStateException("Unexpected send response.");
+                main.post(() -> finishPendingMessage(roomKey, message, response, null));
             } catch (Exception error) {
                 main.post(() -> {
-                    if (destroyed || activeComposer != composer || !code.equals(roomId)) return;
-                    sending = false;
-                    if (pendingSendView != null) messages.removeView(pendingSendView);
-                    pendingSendView = null;
-                    sendButton.setEnabled(true);
-                    showErrorToast(error);
+                    message.safeToRetry = receiptSupported || error instanceof HuskyApi.ApiException apiError
+                        && apiError.status >= 400 && apiError.status < 500;
+                    finishPendingMessage(roomKey, message, null, error);
                 });
             }
         });
+    }
+
+    private void finishPendingMessage(String roomKey, PendingMessage message, JSONObject response, Exception error) {
+        if (destroyed) return;
+        message.inFlight = false;
+        List<PendingMessage> pending = pendingMessages.get(roomKey);
+        if (pending == null || !pending.contains(message)) return;
+        if (error == null) {
+            pending.remove(message);
+            if (pending.isEmpty()) pendingMessages.remove(roomKey);
+        }
+        if (!roomKey.equals(pendingRoomKey)) return;
+        sending = false;
+        sendButton.setEnabled(composer.isEnabled());
+        if (error != null) {
+            replacePendingBubble(message);
+            showErrorToast(error);
+            return;
+        }
+        View pendingView = pendingViews.remove(message);
+        if (pendingView != null) messages.removeView(pendingView);
+        messageMutationVersion++;
+        if (!appUnlocked) return;
+        JSONObject confirmed = response.optJSONObject("message");
+        JSONArray items = currentThread == null ? null : currentThread.optJSONArray("messages");
+        if (response.optBoolean("replayed") || confirmed == null || items == null) {
+            refreshChat();
+            return;
+        }
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && item.optLong("id") == confirmed.optLong("id")) return;
+        }
+        items.put(confirmed);
+        displayThread(currentThread);
     }
 
     private void showSettings() {

@@ -78,7 +78,7 @@ function createTestDb() {
         bind(...args) { bound = args; return boundApi; },
         async first() { return stmt.get(...bound) ?? null; },
         async all() { return { results: stmt.all(...bound) }; },
-        async run() {
+        run() {
           const info = stmt.run(...bound);
           return { meta: { changes: Number(info.changes || 0), last_row_id: Number(info.lastInsertRowid || 0) } };
         }
@@ -86,9 +86,15 @@ function createTestDb() {
       return boundApi;
     },
     async batch(statements) {
-      const results = [];
-      for (const s of statements) results.push(await s.run());
-      return results;
+      sqlite.exec('BEGIN');
+      try {
+        const results = statements.map(statement => statement.run());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
     }
   };
   return wrap;
@@ -275,6 +281,67 @@ test('runtime: older messages use room-scoped pages and preserve reactions', { s
   const directory = await list.json();
   assert.equal(directory.rooms.filter(entry => entry.onlineCount === 1).length, 2);
   assert.equal(directory.stats.online, 1);
+});
+
+test('runtime: opt-in join returns the first message page after room authorization', { skip: !DatabaseSync }, async () => {
+  const DB = createTestDb();
+  const env = { DB, SESSION_SECRET: secret };
+  const call = (path, body, cookie) => onRequest({
+    request: new Request(`https://example.test/api/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      body: JSON.stringify(body)
+    }), env
+  });
+  const created = await call('rooms', { name: 'Private room', expiresMinutes: 60, password: 'room-pass-1234' });
+  assert.equal(created.status, 201);
+  const { room } = await created.json();
+  assert.equal((await call(`rooms/${room.id}/messages`, {text: 'Private message'}, cookieHeader(created))).status, 201);
+  const wrong = await call(`rooms/${room.id}/join`, { password: 'wrong-password', includeThread: true });
+  assert.equal(wrong.status, 403);
+  assert.equal((await wrong.json()).messages, undefined);
+  const joined = await call(`rooms/${room.id}/join`, { password: 'room-pass-1234', includeThread: true });
+  assert.equal(joined.status, 200);
+  const thread = await joined.json();
+  assert.equal(thread.member.role, 'member');
+  assert.equal(thread.room.id, room.id);
+  assert.equal(thread.idempotentSend, true);
+  assert.ok(thread.messages.some(message => message.text === 'Private message'));
+  assert.equal(thread.members.length, 2);
+  const legacy = await call(`rooms/${room.id}/join`, {}, cookieHeader(joined));
+  assert.equal(legacy.status, 200);
+  assert.equal((await legacy.json()).messages, undefined);
+});
+
+test('runtime: Android retries are atomic and cannot restore a moderated message', { skip: !DatabaseSync }, async () => {
+  const DB = createTestDb();
+  await DB.prepare('DROP TABLE message_send_receipts').run();
+  const env = { DB, SESSION_SECRET: secret };
+  const call = (path, body, cookie, method = 'POST') => onRequest({
+    request: new Request(`https://example.test/api/${path}`, {
+      method, headers: { 'content-type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    }), env
+  });
+  const created = await call('rooms', { name: 'Retry room', expiresMinutes: 60 });
+  const owner = cookieHeader(created);
+  const { room } = await created.json();
+  const path = `rooms/${room.id}/messages`;
+  const joined = await call(`rooms/${room.id}/join`, {});
+  const member = cookieHeader(joined);
+  const payload = { text: 'Keep exactly once', clientSendId: crypto.randomUUID() };
+  const responses = await Promise.all([call(path, payload, member), call(path, payload, member)]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [200, 201]);
+  const [one, two] = await Promise.all(responses.map(response => response.json()));
+  assert.equal(one.message.id, two.message.id);
+  assert.equal((await call(path, { ...payload, text: 'Different message' }, member)).status, 409);
+  assert.equal((await call(`${path}/${one.message.id}`, null, owner, 'DELETE')).status, 200);
+  const afterDeletion = await call(path, payload, member);
+  assert.equal(afterDeletion.status, 200);
+  assert.equal((await afterDeletion.json()).message, null);
+  const count = await DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE room_id=? AND text=?')
+    .bind(room.id, payload.text).first();
+  assert.equal(count.n, 0);
+  assert.equal((await call(path, payload, owner)).status, 201);
 });
 
 test('runtime: assigned usernames cannot be reused until the room expires, and room password never grants admin', { skip: !DatabaseSync }, async () => {
