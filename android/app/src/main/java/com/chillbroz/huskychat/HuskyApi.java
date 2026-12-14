@@ -29,6 +29,7 @@ final class HuskyApi {
     private static final String KEY_ALIAS = "husky-session-v1";
     private static final Pattern SESSION = Pattern.compile(
         "^" + COOKIE + "=([a-zA-Z0-9_.-]{1,512})(?:;|$)");
+    private static final Pattern ROOM_TIMING = Pattern.compile("(?:^|,)\\s*husky-room;dur=([0-9]{1,6})(?:\\s*,|$)");
     private final SharedPreferences settings;
     private final String host;
 
@@ -70,6 +71,8 @@ final class HuskyApi {
             connection.setReadTimeout(10000);
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept", "application/json");
+            boolean measureRoomOpen = body != null && body.optBoolean("measureRoomOpen");
+            if (measureRoomOpen) connection.setRequestProperty("X-Husky-Room-Timing", "1");
             String token = readSession();
             if (token != null) connection.setRequestProperty("Cookie", COOKIE + "=" + token);
             if (adminKey != null && !adminKey.isEmpty()) connection.setRequestProperty("X-Admin-Key", adminKey);
@@ -104,6 +107,13 @@ final class HuskyApi {
                 }
                 if (status < 200 || status >= 300) {
                     throw new ApiException(status, data.optString("code"), data.optString("error", "Request failed (" + status + ")."));
+                }
+                if (measureRoomOpen) {
+                    String timing = connection.getHeaderField("Server-Timing");
+                    Matcher match = ROOM_TIMING.matcher(timing == null ? "" : timing);
+                    if (match.find()) {
+                        data.put("roomOpeningServerMs", Integer.parseInt(match.group(1)));
+                    }
                 }
                 return data;
             }

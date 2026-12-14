@@ -201,15 +201,20 @@ async function reserveGeneratedName(db,roomId,visitorId,replace=false){
 }
 const roomPageSize = 150;
 
-async function readRoomMessages(db,id,visitorId,accountId,{master=false,before=null}={}) {
- const sql=`SELECT m.*,ba.account_id AS sender_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,
-  (SELECT json_group_array(json_object('emoji',emoji,'count',total))
+function roomMessagesQuery(db,id,{master=false,before=null,reactions=true}={}) {
+ const reactionColumn=reactions?`(SELECT json_group_array(json_object('emoji',emoji,'count',total))
    FROM (SELECT emoji,COUNT(*) AS total FROM message_reactions
-    WHERE room_id=m.room_id AND message_id=m.id GROUP BY emoji)) AS reactions
+    WHERE room_id=m.room_id AND message_id=m.id GROUP BY emoji))`:"'[]'";
+ const sql=`SELECT m.*,ba.account_id AS sender_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,
+  ${reactionColumn} AS reactions
   FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id
   LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.sender_id WHERE m.room_id=?
   ${before===null?'':'AND m.id<?'} ORDER BY m.id DESC ${master&&before===null?'':'LIMIT '+(roomPageSize+1)}`;
- const result=await db.prepare(sql).bind(...(before===null?[id]:[id,before])).all();
+ return db.prepare(sql).bind(...(before===null?[id]:[id,before]));
+}
+
+async function readRoomMessages(db,id,visitorId,accountId,{master=false,before=null}={}) {
+ const result=await roomMessagesQuery(db,id,{master,before}).all();
  const rows=result.results||[];
  const more=(!master||before!==null)&&rows.length>roomPageSize;
  if(more)rows.pop();
@@ -222,6 +227,31 @@ async function readRoomMessages(db,id,visitorId,accountId,{master=false,before=n
    editedAt:x.edited_at||null,replyToId:x.reply_to_id||null,reactions:JSON.parse(x.reactions),
    role:x.is_admin?'admin':'member'}))
  };
+}
+
+async function reportRoomOpenTiming(request,env,db) {
+ const expected=env.HUSKY_DEVELOPER_KEY;
+ if(typeof expected!=='string'||!expected||expected.length>256)return fail('Developer timings are unavailable.',503);
+ const body=await request.json().catch(()=>null),key=body?.key,id=body?.room;
+ if(typeof key!=='string'||!key||key.length>256||!constantTimeEqual(await digest(key),await digest(expected)))
+  return fail('Invalid developer key.',403);
+ const duration=value=>Number.isFinite(value)&&value>=0&&value<=120000?Math.round(value):null;
+ const joinMs=duration(body.joinMs),firstDrawMs=duration(body.firstDrawMs),serverMs=duration(body.serverMs);
+ if(typeof id!=='string'||!/^[A-Z0-9]{6}$/.test(id)||joinMs===null||firstDrawMs===null||firstDrawMs<joinMs)
+  return fail('Invalid timing sample.');
+ if(!await consumeRateLimit(db,'developer-room-timing','developer-room-timing',12,15*60000))
+  return fail('Too many timing samples. Try again in 15 minutes.',429);
+ const active=await db.prepare('SELECT 1 FROM rooms r JOIN members m ON m.room_id=r.id WHERE r.id=? AND r.expires_at>? AND m.visitor_id=? AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.room_id=r.id AND b.visitor_id=m.visitor_id)').bind(id,now(),visitor(request)).first();
+ if(!active)return fail('Room access has expired.',403);
+ const reactionOrder=crypto.getRandomValues(new Uint8Array(1))[0]%2===0?[true,false]:[false,true];
+ const sqlMs={};
+ for(const reactions of reactionOrder){
+  const result=await roomMessagesQuery(db,id,{reactions}).all();
+  sqlMs[reactions?'withReactionsMs':'withoutReactionsMs']=result.meta?.timings?.sql_duration_ms??result.meta?.duration??null;
+ }
+ const sample={joinMs,serverMs,firstDrawMs,androidAfterResponseMs:firstDrawMs-joinMs,...sqlMs};
+ console.info('HuskyRoomTiming',sample);
+ return json(sample);
 }
 
 // Deployments that receive the Android update before the migration initialize the same table on first use.
@@ -264,6 +294,8 @@ async function handleRequest({request,env,context}){
  if(!env.DB)return fail('Cloudflare D1 binding DB is missing. See README setup.',503);
  const db=env.DB.withSession('first-primary'),method=request.method,path=new URL(request.url).pathname.replace(/^\/api\/?/,'').split('/').filter(Boolean).map(decodeURIComponent),master=isMaster(request,env);
  try{
+  if(path.length===2&&path[0]==='developer'&&path[1]==='room-timing'&&method==='POST')
+   return await reportRoomOpenTiming(request,env,db);
   if(path.length===2&&path[0]==='developer'&&path[1]==='capture'&&method==='POST'){
    const expected=env.HUSKY_DEVELOPER_KEY;
    if(typeof expected!=='string'||!expected||expected.length>256)return fail('Developer capture is unavailable.',503);
@@ -626,6 +658,9 @@ async function sessionVisitor(request, secret) {
 }
 export async function onRequest(context) {
  const {request,env}=context;
+ const measureRoomOpen=request.method==='POST'&&request.headers.get('X-Husky-Room-Timing')==='1'
+  && /^\/api\/rooms\/[A-Z0-9]{6}\/join$/.test(new URL(request.url).pathname);
+ const started=measureRoomOpen?performance.now():0;
  if (!env.SESSION_SECRET || String(env.SESSION_SECRET).length < 32) {
   return fail('Server setup incomplete: add a SESSION_SECRET with at least 32 characters in Cloudflare Pages secrets.',503);
  }
@@ -645,6 +680,7 @@ export async function onRequest(context) {
   await Promise.all(targets.map(async roomId=>{try{const stub=env.REALTIME.get(env.REALTIME.idFromName(roomId));await stub.fetch('https://realtime/publish',{method:'POST',headers:{'content-type':'application/json','x-husky-publish-secret':String(env.REALTIME_PUBLISH_SECRET)},body:JSON.stringify({type:'invalidate',roomId})})}catch(error){console.error('Realtime publish failed',error)}}));
  }
  const responseHeaders = new Headers(response.headers);
+ if(measureRoomOpen)responseHeaders.set('Server-Timing',`husky-room;dur=${Math.round(performance.now()-started)}`);
  responseHeaders.set('X-Husky-Visitor-Id', id);
  responseHeaders.append('Set-Cookie', `__Host-husky-session=${id}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
  return new Response(response.body, {status:response.status,statusText:response.statusText,headers:responseHeaders});

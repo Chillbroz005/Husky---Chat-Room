@@ -1,5 +1,10 @@
 package com.chillbroz.huskychat;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Notification;
@@ -58,6 +63,7 @@ import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.window.OnBackInvokedDispatcher;
@@ -70,6 +76,8 @@ import android.widget.LinearLayout;
 import android.widget.NumberPicker;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -226,6 +234,10 @@ public final class MainActivity extends Activity {
     private String screenshotRoomId;
     private String developerCaptureProfile;
     private int developerCaptureAttempt;
+    private String roomTimingKey;
+    private long roomTimingExpiresAt;
+    private int roomTimingSamples;
+    private final List<String> roomTimingLog = new ArrayList<>();
     private String roomAdminKey = "";
     private String myRole = "member";
     private boolean amCreator;
@@ -254,6 +266,7 @@ public final class MainActivity extends Activity {
     private boolean visible;
     private boolean destroyed;
     private Runnable screenBack;
+    private AnimatorSet screenTransition;
     private boolean roomsVisible;
     private boolean appUnlocked;
     private boolean wasBackgrounded;
@@ -409,6 +422,7 @@ public final class MainActivity extends Activity {
     }
 
     private void lockCurrentScreen() {
+        finishScreenTransition();
         if (openingRoom) {
             showRooms();
         } else if (joiningRoom) {
@@ -449,6 +463,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         developerCaptureAttempt++;
         developerCaptureProfile = null;
+        roomTimingKey = null;
         if (screenshotRoomId != null) {
             screenshotRoomId = null;
             setChatCaptureProtected(roomId != null || openingRoom);
@@ -486,6 +501,10 @@ public final class MainActivity extends Activity {
             showRooms();
             return;
         }
+        if (screenBack != null) {
+            if (!busy) screenBack.run();
+            return;
+        }
         if (selectedBubble != null) {
             clearMessageSelection();
             return;
@@ -504,8 +523,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (busy) return;
-        if (screenBack != null) screenBack.run();
-        else if (!moveTaskToBack(false)) finish();
+        if (!moveTaskToBack(false)) finish();
     }
 
     private void openHusky() {
@@ -631,9 +649,20 @@ public final class MainActivity extends Activity {
     }
 
     private void showAuth(boolean signup, Runnable back) {
-        simpleScreen(signup ? "Create account" : "Sign in",
-            signup ? "Keep the same username everywhere" : "Use your Husky username or email");
-        screenBack = back;
+        String title = signup ? "Create account" : "Sign in";
+        String detail = signup ? "Keep the same username everywhere" : "Use your Husky username or email";
+        LinearLayout form;
+        if (back == null) {
+            if (busy) return;
+            form = openScreen(title, detail);
+            status = label("", 13, cDanger());
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            form.addView(status);
+        } else {
+            simpleScreen(title, detail);
+            screenBack = back;
+            form = root;
+        }
 
         LinearLayout card = column();
         card.setBackground(shape(cCard(), 16));
@@ -672,8 +701,8 @@ public final class MainActivity extends Activity {
             }, this::showError);
         }));
         card.addView(space(8));
-        card.addView(waButton("Back", false, this::navigateBack));
-        root.addView(card);
+        if (back != null) card.addView(waButton("Back", false, this::navigateBack));
+        form.addView(card);
     }
 
     private void signedIn(JSONObject account) {
@@ -819,10 +848,11 @@ public final class MainActivity extends Activity {
             boolean submit = actionId == EditorInfo.IME_ACTION_SEARCH
                 || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_UP);
             String entry = view.getText().toString();
-            if (!submit || !entry.startsWith("dev:")) return false;
+            if (!submit || !isDeveloperSearch(entry)) return false;
             view.setText("");
             hideKeyboard();
-            verifyDeveloperCapture(entry.substring(4));
+            boolean measureRoomOpen = entry.startsWith("perf:");
+            verifyDeveloperCapture(entry.substring(measureRoomOpen ? 5 : 4), measureRoomOpen);
             return true;
         });
         searchInput.setBackground(shape(cHomeSearch(), 28));
@@ -891,12 +921,12 @@ public final class MainActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 String query = s.toString();
-                if (query.startsWith("dev:")) return;
+                if (isDeveloperSearch(query)) return;
                 roomFilter = query.trim().toLowerCase(Locale.ROOT);
                 renderRoomsList();
             }
             @Override public void afterTextChanged(Editable s) {
-                boolean developerEntry = s.toString().startsWith("dev:");
+                boolean developerEntry = isDeveloperSearch(s.toString());
                 boolean masked = searchInput.getTransformationMethod() instanceof PasswordTransformationMethod;
                 if (developerEntry == masked) return;
                 int selection = searchInput.getSelectionEnd();
@@ -978,7 +1008,7 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(cHome());
         getWindow().setNavigationBarColor(cHome());
         getWindow().getDecorView().setSystemUiVisibility(isDarkMode() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        setContentView(frame);
+        setBaseScreen(frame);
         setChatCaptureProtected(false);
         frame.requestApplyInsets();
         if (!openPendingNotificationRoom()) {
@@ -1353,6 +1383,7 @@ public final class MainActivity extends Activity {
             return;
         }
         long started = SystemClock.elapsedRealtime();
+        boolean measureRoomOpen = roomTimingKey != null && started < roomTimingExpiresAt && roomTimingSamples < 5;
         boolean showLoading = roomId == null;
         if (showLoading) {
             openingRoom = true;
@@ -1363,7 +1394,7 @@ public final class MainActivity extends Activity {
         }
         boolean anonymous = !signedInAccount && displayName.isEmpty() && password.isEmpty();
         JSONObject body = json("password", password, "displayName", displayName, "anonymous", anonymous,
-            "includeThread", true);
+            "includeThread", true, "measureRoomOpen", measureRoomOpen);
         String headerKey = password.isEmpty() ? null : password;
         int version = viewVersion;
         joiningRoom = true;
@@ -1380,13 +1411,19 @@ public final class MainActivity extends Activity {
                     roomAdminKey = (mem != null && "admin".equals(mem.optString("role")) && headerKey != null)
                         ? headerKey : "";
                     enterRoom(data, false);
-                    if (BuildConfig.DEBUG && data.has("messages") && code.equals(roomId)) {
+                    if ((BuildConfig.DEBUG || measureRoomOpen) && data.has("messages") && code.equals(roomId)) {
                         ScrollView openingThread = thread;
                         openingThread.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
                             @Override public boolean onPreDraw() {
                                 openingThread.getViewTreeObserver().removeOnPreDrawListener(this);
-                                Log.d("HuskyRoom", "Join and history: " + (received - started)
-                                    + " ms, first draw: " + (SystemClock.elapsedRealtime() - started) + " ms");
+                                long firstDrawMs = SystemClock.elapsedRealtime() - started;
+                                long joinMs = received - started;
+                                if (BuildConfig.DEBUG) Log.d("HuskyRoom", "Join and history: " + joinMs
+                                    + " ms, first draw: " + firstDrawMs + " ms");
+                                if (measureRoomOpen && openingThread == thread && code.equals(roomId)) {
+                                    int serverMs = data.optInt("roomOpeningServerMs", -1);
+                                    main.post(() -> reportRoomOpenTiming(code, joinMs, firstDrawMs, serverMs));
+                                }
                                 return true;
                             }
                         });
@@ -1473,6 +1510,7 @@ public final class MainActivity extends Activity {
     }
 
     private void buildRoomScreen(String roomName, String code, boolean animateEntrance) {
+        screenBack = null;
         LinearLayout page = column();
         page.setBackgroundColor(cBg());
 
@@ -1526,7 +1564,7 @@ public final class MainActivity extends Activity {
         unLp.rightMargin = dp(4);
         chatHeader.addView(topUsernameBtn, unLp);
 
-        settingsActionBtn = iconAction(R.drawable.ic_room_settings, "Room settings", this::showRoomSettingsDialog);
+        settingsActionBtn = iconAction(R.drawable.ic_room_settings, "Room settings", this::showRoomSettingsScreen);
         settingsActionBtn.setVisibility("admin".equals(myRole) ? View.VISIBLE : View.GONE);
         chatHeader.addView(settingsActionBtn);
         TextView roomOverflow = overflowAction(anchor -> {
@@ -1542,11 +1580,11 @@ public final class MainActivity extends Activity {
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1 -> showRenameDialog();
-                    case 2 -> showMembersDialog();
+                    case 2 -> showPeopleScreen();
                     case 3 -> showRoomInfoDialog();
                     case 4 -> shareInvite();
                     case 5 -> openInBrowser(api.host() + "/?room=" + roomId);
-                    case 6 -> showRoomSettingsDialog();
+                    case 6 -> showRoomSettingsScreen();
                     case 7 -> { busy = false; leaveRoom(true); }
                     case 8 -> showMessageSearch(topBar, chatHeader);
                 }
@@ -1704,7 +1742,7 @@ public final class MainActivity extends Activity {
         composer.setEnabled(false);
         sendButton.setEnabled(false);
         sendButton.setAlpha(0.55f);
-        setContentView(chatFrame);
+        setBaseScreen(chatFrame);
         if (animateEntrance) {
             page.setAlpha(0f);
             page.setTranslationX(dp(24));
@@ -2926,23 +2964,14 @@ public final class MainActivity extends Activity {
             .show();
     }
 
-    private void showMembersDialog() {
+    private void showPeopleScreen() {
         if (currentThread == null) { toast("Loading members…"); return; }
         JSONArray membersArr = currentThread.optJSONArray("members");
         if (membersArr == null || membersArr.length() == 0) { toast("No members loaded."); return; }
         boolean isAdmin = "admin".equals(myRole);
         long nowMs = System.currentTimeMillis();
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = column();
-        list.setPadding(dp(14), dp(8), dp(14), dp(8));
-        scroll.addView(list);
-
-        AlertDialog dialog = roomAwareDialog()
-            .setTitle("People here (" + membersArr.length() + ")")
-            .setView(scroll)
-            .setNegativeButton("Close", null)
-            .create();
+        LinearLayout list = openScreen("People here (" + membersArr.length() + ")", "");
 
         for (int i = 0; i < membersArr.length(); i++) {
             JSONObject m = membersArr.optJSONObject(i);
@@ -2967,14 +2996,14 @@ public final class MainActivity extends Activity {
                 mod.setBackground(shape(cCard(), 8));
                 mod.setPadding(dp(10), dp(6), dp(10), dp(6));
                 mod.setOnClickListener(v -> {
-                    dialog.dismiss();
+                    if (busy) return;
+                    navigateBack();
                     showMemberModerationDialog(vId, mName, muted, "admin".equals(role), mCreator);
                 });
                 rowView.addView(mod);
             }
             list.addView(rowView);
         }
-        dialog.show();
     }
 
     private void showMemberModerationDialog(String targetId, String name, boolean muted, boolean isTargetAdmin, boolean isTargetCreator) {
@@ -3035,15 +3064,17 @@ public final class MainActivity extends Activity {
             .setPositiveButton("Copy code", (d, w) -> copyText("Room code", roomId))
             .setNegativeButton("Close", null);
         if ("admin".equals(myRole)) {
-            b.setNeutralButton("Room settings", (d, w) -> showRoomSettingsDialog());
+            b.setNeutralButton("Room settings", (d, w) -> showRoomSettingsScreen());
         }
         b.show();
     }
 
-    private void showRoomSettingsDialog() {
+    private void showRoomSettingsScreen() {
         JSONObject room = currentThread != null ? currentThread.optJSONObject("room") : null;
-        LinearLayout form = column();
-        form.setPadding(dp(16), dp(8), dp(16), dp(8));
+        if (roomId == null || !"admin".equals(myRole)) return;
+        String code = roomId;
+        String key = roomAdminKey;
+        LinearLayout form = openScreen("Room settings", "");
         EditText name = field("Room name", InputType.TYPE_CLASS_TEXT, 48);
         if (room != null) name.setText(room.optString("name", ""));
         EditText desc = field("Description", InputType.TYPE_CLASS_TEXT, 180);
@@ -3073,38 +3104,33 @@ public final class MainActivity extends Activity {
             }
         }
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-
-        AlertDialog.Builder builder = roomAwareDialog()
-            .setTitle("Room settings")
-            .setView(scroll)
-            .setNegativeButton("Close", null)
-            .setPositiveButton("Save", null);
-        if (amCreator) {
-            builder.setNeutralButton("Delete room", (d, w) -> roomAwareDialog()
-                .setTitle("Delete room permanently?")
-                .setMessage("All messages and members will be removed.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Delete", (d2, w2) -> run(
-                    () -> api.request("DELETE", "rooms/" + roomId, null, roomAdminKey),
-                    res -> { toast("Room deleted."); showRooms(); }, this::showErrorToast))
-                .show());
-        }
-        AlertDialog dialog = builder.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        form.addView(space(12));
+        form.addView(waButton("Save", true, () -> {
             int mins = expiryMinutes(expiry);
             if (mins < 1) { toast("Choose at least 1 minute."); return; }
             JSONObject settingsBody = json("name", value(name), "description", value(desc), "rules", value(rules), "expiresMinutes", mins);
             String pass = newPass.getText().toString();
             if (!pass.isEmpty() && pass.length() < 8) { toast("Password must be at least 8 characters."); return; }
-            dialog.dismiss();
-            run(() -> {
-                JSONObject res = api.request("PATCH", "rooms/" + roomId + "/settings", settingsBody, roomAdminKey);
-                if (!pass.isEmpty()) api.request("PUT", "rooms/" + roomId + "/password", json("password", pass), roomAdminKey);
+            runSilent(() -> {
+                JSONObject res = api.request("PATCH", "rooms/" + code + "/settings", settingsBody, key);
+                if (!pass.isEmpty()) api.request("PUT", "rooms/" + code + "/password", json("password", pass), key);
                 return res;
-            }, res -> { toast("Settings saved."); refreshChat(); }, this::showErrorToast);
-        });
+            }, res -> {
+                navigateBack();
+                toast("Settings saved.");
+                refreshChat();
+            }, this::showErrorToast);
+        }));
+        if (amCreator) {
+            form.addView(waButton("Delete room", false, () -> roomAwareDialog()
+                .setTitle("Delete room permanently?")
+                .setMessage("All messages and members will be removed.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (dialog, which) -> runSilent(
+                    () -> api.request("DELETE", "rooms/" + code, null, key),
+                    res -> { toast("Room deleted."); showRooms(); }, this::showErrorToast))
+                .show()));
+        }
     }
 
     private void leaveRoom(boolean sendRequest) {
@@ -3305,10 +3331,12 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        simpleScreen("Settings", signedInAccount ? "@" + username + " · Permanent username" : "Guest mode");
-        screenBack = this::showRooms;
+        openScreen("Settings", signedInAccount ? "@" + username + " · Permanent username" : "Guest mode",
+            this::populateSettings);
+    }
 
-        // Profile summary header (WhatsApp-style)
+    private void populateSettings(LinearLayout settings) {
+        settings.removeAllViews();
         LinearLayout profileRow = row();
         profileRow.setPadding(dp(4), dp(4), dp(4), dp(14));
         TextView avatar = new TextView(this);
@@ -3329,59 +3357,62 @@ public final class MainActivity extends Activity {
         pInfo.addView(label(signedInAccount ? "@" + username : "Guest", 18, cInk(), true));
         pInfo.addView(label("Tap logo to change · " + (signedInAccount ? "Signed in" : "Guest mode"), 13, cMuted()));
         profileRow.addView(pInfo, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(profileRow);
+        settings.addView(profileRow);
 
         View divTop = new View(this);
         divTop.setBackgroundColor(cDivider());
-        root.addView(divTop, new LinearLayout.LayoutParams(-1, dp(1)));
+        settings.addView(divTop, new LinearLayout.LayoutParams(-1, dp(1)));
 
-        root.addView(settingsRow("👤", "Account",
+        settings.addView(settingsRow("👤", "Account",
             signedInAccount ? "Signed in as @" + username + " · Tap to manage" : "Sign in or create an account",
-            this::showAccountQuickDialog));
+            this::showAccountScreen));
 
         String lockSub = isAppLockEnabled()
             ? (isBiometricEnabled() ? "4-digit PIN + Fingerprint enabled" : "4-digit PIN enabled (phone only)")
             : "Set a 4-digit PIN or Fingerprint lock";
-        root.addView(settingsRow("🔒", "App Lock & Privacy", lockSub, this::showAppLockAndPrivacyDialog));
+        settings.addView(settingsRow("🔒", "App Lock & Privacy", lockSub, this::showAppLockAndPrivacyScreen));
 
         String themeMode = getPreferences(MODE_PRIVATE).getString("theme_mode", "dark");
         String themeLabel = "light".equals(themeMode) ? "Light" : ("system".equals(themeMode) ? "Follow system" : "Dark");
-        root.addView(settingsRow("🎨", "Theme",
+        settings.addView(settingsRow("🎨", "Theme",
             "Current: " + themeLabel + " (Dark, Light, System)",
-            this::showThemeDialog));
+            this::showThemeScreen));
 
         boolean notifOn = getPreferences(MODE_PRIVATE).getBoolean("notif_enabled", true);
-        root.addView(settingsRow("🔔", "Notifications",
+        settings.addView(settingsRow("🔔", "Notifications",
             (notifOn ? "Message alerts on" : "Message alerts muted") + " · Tap to change sound",
-            this::showNotificationsDialog));
+            this::showNotificationsScreen));
 
-        root.addView(settingsRow("❔", "Help & FAQ",
+        settings.addView(settingsRow("❔", "Help & FAQ",
             "Room expiry, invites and support",
             this::showHelpFaq));
 
-        root.addView(settingsRow("🔄", "Updates",
+        settings.addView(settingsRow("🔄", "Updates",
             "Current v" + BuildConfig.VERSION_NAME + " · Check GitHub releases",
-            () -> checkForUpdates(false)));
+            () -> {
+                LinearLayout updates = openScreen("Updates", "Current v" + BuildConfig.VERSION_NAME);
+                updates.addView(waButton("Check for updates", true, () -> checkForUpdates(false)));
+            }));
 
-        root.addView(settingsRow("🌐", "Open in browser",
+        settings.addView(settingsRow("🌐", "Open in browser",
             "Launch Husky web chat in your browser",
             () -> openInBrowser(api.host() + "/")));
 
-        root.addView(settingsRow("ℹ️", "About Husky",
+        settings.addView(settingsRow("ℹ️", "About Husky",
             "Version " + BuildConfig.VERSION_NAME + " · Temporary private chats",
-            () -> roomAwareDialog().setTitle("Husky")
-                .setMessage("Version " + BuildConfig.VERSION_NAME + "\nTemporary, private group chats.")
-                .setPositiveButton("Close", null).show()));
+            () -> {
+                LinearLayout about = openScreen("About Husky", "Version " + BuildConfig.VERSION_NAME);
+                about.addView(label("Temporary, private group chats.", 16, cInk()));
+                if (!roomTimingLog.isEmpty()) about.addView(waButton("Copy room timings", false,
+                    () -> copyText("Room timings", String.join("\n", roomTimingLog))));
+            }));
 
-        root.addView(space(14));
-        root.addView(waButton("Back to chats", true, () -> { if (!busy) showRooms(); }));
+        settings.addView(space(14));
+        settings.addView(waButton("Back to chats", true, this::navigateBack));
     }
 
     private void showHelpFaq() {
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout content = column();
-        content.setPadding(dp(20), dp(12), dp(20), dp(14));
-        scroll.addView(content);
+        LinearLayout content = openScreen("Help & FAQ", "");
 
         addFaq(content, "How do I create or join a room?",
             "Tap + on the Rooms screen to create a room. Tap Join to enter a room code, or open a Husky invite link.");
@@ -3394,10 +3425,7 @@ public final class MainActivity extends Activity {
         addFaq(content, "How do I mute a room?",
             "Touch and hold the room in the room list, then choose Mute notifications.");
 
-        roomAwareDialog().setTitle("Help & FAQ").setView(scroll)
-            .setNegativeButton("Close", null)
-            .setPositiveButton("Email support", (dialog, which) -> openSupportEmail("Husky support request", ""))
-            .show();
+        content.addView(waButton("Email support", true, () -> openSupportEmail("Husky support request", "")));
     }
 
     private void addFaq(LinearLayout content, String question, String answer) {
@@ -3426,16 +3454,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showAvatarPicker() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setScrollbarFadingEnabled(false);
-        LinearLayout options = column();
-        options.setPadding(dp(16), dp(8), dp(16), dp(8));
-        scroll.addView(options);
-        AlertDialog picker = roomAwareDialog()
-            .setTitle("Choose Husky logo")
-            .setView(scroll)
-            .setNegativeButton("Cancel", null)
-            .create();
+        LinearLayout options = openScreen("Choose Husky logo", "");
 
         int columns = 4;
         for (int start = 0; start < ACCOUNT_AVATARS.length; start += columns) {
@@ -3452,7 +3471,7 @@ public final class MainActivity extends Activity {
                 size.setMargins(dp(4), dp(4), dp(4), dp(4));
                 choices.addView(tile, size);
                 tile.setOnClickListener(v -> {
-                    picker.dismiss();
+                    if (busy) return;
                     if (signedInAccount) {
                         runSilent(() -> api.request("POST", "account/profile", json("avatar", chosen)),
                             res -> applyAvatarChoice(chosen), this::showErrorToast);
@@ -3462,49 +3481,66 @@ public final class MainActivity extends Activity {
                 });
             }
         }
-        picker.show();
     }
 
     private void applyAvatarChoice(String chosen) {
         userAvatar = chosen;
         toast("Logo updated.");
-        showSettings();
+        navigateBack();
     }
 
-    private void showAccountQuickDialog() {
+    private void showAccountScreen() {
+        LinearLayout account = openScreen("Account", "");
         if (signedInAccount) {
-            roomAwareDialog()
-                .setTitle("Account")
-                .setMessage("Signed in as @" + username + "\nYour username is kept across devices.")
-                .setNegativeButton("Close", null)
-                .setPositiveButton("Sign out", (d, w) -> signOut())
-                .show();
+            TextView signOutStatus = label("", 13, cDanger());
+            signOutStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            signOutStatus.setVisibility(View.GONE);
+            account.addView(signOutStatus);
+            account.addView(label("Signed in as @" + username, 16, cInk(), true));
+            account.addView(label("Your username is kept across devices.", 14, cMuted()));
+            account.addView(space(12));
+            account.addView(waButton("Sign out", false, () -> {
+                if (busy) return;
+                status = signOutStatus;
+                signOut();
+            }));
         } else {
-            roomAwareDialog()
-                .setTitle("Account")
-                .setMessage("Sign in to keep your username across devices, or create a new account.")
-                .setNeutralButton("Cancel", null)
-                .setNegativeButton("Sign up", (d, w) -> showAuth(true, this::showSettings))
-                .setPositiveButton("Sign in", (d, w) -> showAuth(false, this::showSettings))
-                .show();
+            account.addView(label("Sign in to keep your username across devices, or create a new account.", 16, cInk()));
+            account.addView(space(12));
+            account.addView(waButton("Sign up", true, () -> showAuth(true, null)));
+            account.addView(waButton("Sign in", false, () -> showAuth(false, null)));
         }
     }
 
-    private void showThemeDialog() {
+    private void showThemeScreen() {
         String current = getPreferences(MODE_PRIVATE).getString("theme_mode", "dark");
         int checked = "light".equals(current) ? 1 : ("system".equals(current) ? 2 : 0);
-        String[] options = {"Dark (WhatsApp)", "Light", "Follow system"};
+        String[] options = {"Dark", "Light", "Follow system"};
         String[] values = {"dark", "light", "system"};
-        roomAwareDialog()
-            .setTitle("App theme")
-            .setSingleChoiceItems(options, checked, (d, which) -> {
-                getPreferences(MODE_PRIVATE).edit().putString("theme_mode", values[which]).apply();
-                d.dismiss();
-                toast("Theme set to " + options[which]);
-                showSettings();
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
+        LinearLayout box = openScreen("App theme", "");
+        addRadioOptions(box, options, checked, which -> {
+            getPreferences(MODE_PRIVATE).edit().putString("theme_mode", values[which]).apply();
+            toast("Theme set to " + options[which]);
+            showRooms();
+            if (roomsVisible) showSettings();
+        });
+    }
+
+    private void addRadioOptions(LinearLayout box, String[] options, int checked, Consumer<Integer> select) {
+        RadioGroup group = new RadioGroup(this);
+        for (int i = 0; i < options.length; i++) {
+            int index = i;
+            RadioButton option = new RadioButton(this);
+            option.setId(View.generateViewId());
+            option.setMinHeight(dp(48));
+            option.setText(options[i]);
+            option.setTextColor(cInk());
+            option.setButtonTintList(ColorStateList.valueOf(cAccent()));
+            group.addView(option);
+            if (i == checked) group.check(option.getId());
+            option.setOnClickListener(v -> select.accept(index));
+        }
+        box.addView(group);
     }
 
     private void ensureNotificationPermission(boolean force) {
@@ -3515,14 +3551,15 @@ public final class MainActivity extends Activity {
         requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, 902);
     }
 
-    private void showNotificationsDialog() {
+    private void showNotificationsScreen() {
         ensureNotificationPermission(true);
-        int theme = isDarkMode() ? R.style.Theme_Husky_NotificationDialog_Dark
-            : R.style.Theme_Husky_NotificationDialog_Light;
-        AlertDialog.Builder notifications = roomAwareDialog(theme);
-        LinearLayout box = column();
-        box.setPadding(dp(18), dp(10), dp(18), dp(6));
-        CheckBox notifToggle = new CheckBox(notifications.getContext());
+        openScreen("Notifications", "", this::populateNotifications);
+    }
+
+    private void populateNotifications(LinearLayout box) {
+        box.removeAllViews();
+        CheckBox notifToggle = new CheckBox(this);
+        notifToggle.setButtonTintList(ColorStateList.valueOf(cAccent()));
         notifToggle.setText("Message notification alerts");
         notifToggle.setTextColor(cInk());
         notifToggle.setChecked(getPreferences(MODE_PRIVATE).getBoolean("notif_enabled", true));
@@ -3532,24 +3569,10 @@ public final class MainActivity extends Activity {
             toast(checked ? "Message notifications enabled." : "Message notifications muted.");
         });
         box.addView(notifToggle);
-        Button vibration = waButton("Vibration · " + HuskyNotifications.vibrationMode(this).label, false,
-            () -> {});
-        vibration.setOnClickListener(view -> {
-            HuskyNotifications.VibrationMode[] modes = HuskyNotifications.VibrationMode.values();
-            String[] choices = new String[modes.length];
-            for (int i = 0; i < modes.length; i++) choices[i] = modes[i].label;
-            roomAwareDialog(theme)
-                .setTitle("Notification vibration")
-                .setSingleChoiceItems(choices, HuskyNotifications.vibrationMode(this).ordinal(), (dialog, which) -> {
-                    HuskyNotifications.setVibrationMode(this, modes[which]);
-                    vibration.setText("Vibration · " + modes[which].label);
-                    dialog.dismiss();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-        });
-        box.addView(vibration);
-        CheckBox previews = new CheckBox(notifications.getContext());
+        box.addView(waButton("Vibration · " + HuskyNotifications.vibrationMode(this).label, false,
+            this::showVibrationScreen));
+        CheckBox previews = new CheckBox(this);
+        previews.setButtonTintList(ColorStateList.valueOf(cAccent()));
         previews.setText("Show message previews");previews.setTextColor(cInk());
         previews.setChecked(getPreferences(MODE_PRIVATE).getBoolean("notif_preview",true));
         previews.setOnCheckedChangeListener((button,on)->{
@@ -3577,28 +3600,33 @@ public final class MainActivity extends Activity {
             postSystemNotification("Husky notification test", "Message previews and the selected sound are ready to test.");
             toast("Test sent. Check your notification shade.");
         }));
-        notifications
-            .setTitle("Notifications")
-            .setView(box)
-            .setPositiveButton("Done", (d, w) -> showSettings())
-            .show();
     }
 
-    private void showAppLockAndPrivacyDialog() {
-        LinearLayout box = column();
-        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+    private void showVibrationScreen() {
+        LinearLayout box = openScreen("Notification vibration", "");
+        HuskyNotifications.VibrationMode[] modes = HuskyNotifications.VibrationMode.values();
+        String[] options = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) options[i] = modes[i].label;
+        addRadioOptions(box, options, HuskyNotifications.vibrationMode(this).ordinal(), which -> {
+            HuskyNotifications.setVibrationMode(this, modes[which]);
+            navigateBack();
+        });
+    }
+
+    private void showAppLockAndPrivacyScreen() {
+        openScreen("App Lock & Privacy", "", this::populateAppLock);
+    }
+
+    private void populateAppLock(LinearLayout box) {
+        box.removeAllViews();
         boolean enabled = isAppLockEnabled();
-        AlertDialog dialog = roomAwareDialog()
-            .setTitle("App Lock & Privacy")
-            .setView(box)
-            .setNegativeButton("Close", null)
-            .create();
         box.addView(waButton(enabled ? "Change 4-digit PIN" : "Enable 4-digit PIN lock", true,
-            () -> showAppLockSetupDialog(dialog)));
+            this::showAppLockSetupScreen));
         box.addView(space(8));
         CheckBox bioToggle = new CheckBox(this);
         bioToggle.setText("Unlock with Fingerprint / Biometrics");
         bioToggle.setTextColor(enabled ? cInk() : cMuted());
+        bioToggle.setButtonTintList(ColorStateList.valueOf(enabled ? cAccent() : cMuted()));
         bioToggle.setEnabled(enabled);
         bioToggle.setChecked(enabled && isBiometricEnabled());
         bioToggle.setOnCheckedChangeListener((button, checked) -> {
@@ -3614,30 +3642,20 @@ public final class MainActivity extends Activity {
                 getPreferences(MODE_PRIVATE).edit()
                     .remove("applock_pin_hash").remove("applock_pin_salt").remove("applock_biometric").apply();
                 toast("App Lock disabled.");
-                dialog.dismiss();
-                showSettings();
-                showAppLockAndPrivacyDialog();
+                populateAppLock(box);
             }));
         }
         box.addView(space(8));
         box.addView(waButton("Privacy & safety policies", false, this::showPolicyMenu));
-        dialog.show();
     }
 
-    private void showAppLockSetupDialog(AlertDialog lockOptions) {
-        LinearLayout box = column();
-        box.setPadding(dp(18), dp(8), dp(18), dp(4));
+    private void showAppLockSetupScreen() {
+        LinearLayout box = openScreen("Set 4-digit App Lock PIN", "");
         box.addView(label("Enter a 4-digit PIN (stored only on this phone)", 14, cMuted()));
         EditText[] pin = createPinBoxes(box);
         box.addView(space(10));
         box.addView(label("Confirm 4-digit PIN", 14, cMuted()));
         EditText[] confirmation = createPinBoxes(box);
-        AlertDialog setup = roomAwareDialog()
-            .setTitle("Set 4-digit App Lock PIN")
-            .setView(box)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save PIN", null)
-            .create();
         Runnable savePin = () -> {
             String first = readPinBoxes(pin);
             String second = readPinBoxes(confirmation);
@@ -3661,18 +3679,14 @@ public final class MainActivity extends Activity {
                 .putString("applock_pin_hash", hash)
                 .apply();
             toast("4-digit App Lock enabled.");
-            setup.dismiss();
-            lockOptions.dismiss();
-            showSettings();
-            showAppLockAndPrivacyDialog();
+            navigateBack();
         };
         setPinEditorAction(pin[3], EditorInfo.IME_ACTION_NEXT, () -> {
             if (readPinBoxes(pin).length() == 4) confirmation[0].requestFocus();
             else focusFirstEmptyPinBox(pin);
         });
         setPinEditorAction(confirmation[3], EditorInfo.IME_ACTION_DONE, savePin);
-        setup.show();
-        setup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> savePin.run());
+        box.addView(waButton("Save PIN", true, savePin));
         pin[0].requestFocus();
     }
 
@@ -3907,12 +3921,11 @@ public final class MainActivity extends Activity {
     }
 
     private void showPolicyMenu() {
-        LinearLayout links = column();
-        links.setPadding(dp(18), dp(8), dp(18), dp(12));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(links);
-        AlertDialog menu = roomAwareDialog().setTitle("Privacy and safety")
-            .setView(scroll).setNegativeButton("Close", null).create();
+        openScreen("Privacy and safety", "", this::populatePolicyMenu);
+    }
+
+    private void populatePolicyMenu(LinearLayout links) {
+        links.removeAllViews();
         for (PolicyDocuments.Page page : PolicyDocuments.Page.values()) {
             links.addView(waButton(page.label, false, () -> showPolicy(page)));
             links.addView(space(6));
@@ -3924,32 +3937,22 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Unblock all", (dialog, which) -> {
                         getPreferences(MODE_PRIVATE).edit().remove("blocked:" + accountKey()).apply();
-                        menu.dismiss();
+                        populatePolicyMenu(links);
                         toast("Blocked sender list cleared.");
                     }).show()));
         }
-        menu.show();
     }
 
     private void showPolicy(PolicyDocuments.Page page) {
-        ScrollView scroll = new ScrollView(this);
+        LinearLayout box = openScreen(page.label, "");
         TextView text = label("", 16, cInk());
-        text.setPadding(dp(20), dp(12), dp(20), dp(14));
-        scroll.addView(text);
-        String action = page == PolicyDocuments.Page.DELETION ? "Email deletion request" : "Email support";
-        AlertDialog policy = roomAwareDialog().setTitle(page.label).setView(scroll)
-            .setNegativeButton("Close", null).setPositiveButton(action, (dialog, which) -> {
-                String details = page == PolicyDocuments.Page.DELETION && !username.isBlank()
-                    ? "Husky username: @" + username + "\n\nPlease delete my Husky account and associated data."
-                    : "";
-                openSupportEmail(page.emailSubject, details);
-            }).create();
+        box.addView(text);
         try {
             var content = new SpannableStringBuilder(policies.body(page));
             for (URLSpan link : content.getSpans(0, content.length(), URLSpan.class)) {
                 content.setSpan(new ClickableSpan() {
                     @Override public void onClick(View view) {
-                        openPolicyLink(policy, link.getURL());
+                        openPolicyLink(link.getURL());
                     }
                 }, content.getSpanStart(link), content.getSpanEnd(link), content.getSpanFlags(link));
                 content.removeSpan(link);
@@ -3959,15 +3962,21 @@ public final class MainActivity extends Activity {
         } catch (java.io.IOException error) {
             text.setText("This policy could not be opened. Contact " + policies.supportEmail() + " for a copy.");
         }
-        policy.show();
+        box.addView(space(12));
+        box.addView(waButton(page == PolicyDocuments.Page.DELETION ? "Email deletion request" : "Email support", true, () -> {
+            String details = page == PolicyDocuments.Page.DELETION && !username.isBlank()
+                ? "Husky username: @" + username + "\n\nPlease delete my Husky account and associated data."
+                : "";
+            openSupportEmail(page.emailSubject, details);
+        }));
     }
 
-    private void openPolicyLink(AlertDialog parent, String target) {
+    private void openPolicyLink(String target) {
         for (PolicyDocuments.Page page : PolicyDocuments.Page.values()) {
-            if (!page.asset.equals(target)) continue;
-            parent.dismiss();
-            showPolicy(page);
-            return;
+            if (page.asset.equals(target)) {
+                showPolicy(page);
+                return;
+            }
         }
         Uri link = Uri.parse(target);
         if (!"https".equalsIgnoreCase(link.getScheme())) return;
@@ -4162,11 +4171,42 @@ public final class MainActivity extends Activity {
         return roomId != null && roomId.equals(screenshotRoomId);
     }
 
-    private void verifyDeveloperCapture(String key) {
+    private static boolean isDeveloperSearch(String entry) {
+        return entry.startsWith("dev:") || entry.startsWith("perf:");
+    }
+
+    private void reportRoomOpenTiming(String code, long joinMs, long firstDrawMs, int serverMs) {
+        if (roomTimingKey == null || SystemClock.elapsedRealtime() >= roomTimingExpiresAt || roomTimingSamples >= 5) return;
+        JSONObject sample = json("key", roomTimingKey, "room", code, "joinMs", joinMs, "firstDrawMs", firstDrawMs,
+            "serverMs", serverMs);
+        int sampleNumber = ++roomTimingSamples;
+        long expiresAt = roomTimingExpiresAt;
+        JSONObject local = json("joinMs", joinMs, "firstDrawMs", firstDrawMs, "androidAfterResponseMs", firstDrawMs - joinMs,
+            "serverMs", serverMs < 0 ? JSONObject.NULL : serverMs);
+        roomTimingLog.add(local.toString());
+        if (sampleNumber == 5) roomTimingKey = null;
+        requests.execute(() -> {
+            try {
+                JSONObject result = api.request("POST", "developer/room-timing", sample);
+                Log.i("HuskyRoomTiming", result.toString());
+                main.post(() -> {
+                    if (destroyed || expiresAt != roomTimingExpiresAt) return;
+                    roomTimingLog.set(sampleNumber - 1, result.toString());
+                    if (sampleNumber == 5) toast("Room timing session complete.");
+                });
+            } catch (Exception error) {
+                Log.i("HuskyRoomTiming", "Timing upload failed.");
+                main.post(() -> toast("Could not upload room timing."));
+            }
+        });
+    }
+
+    private void verifyDeveloperCapture(String key, boolean measureRoomOpen) {
         if (key.isEmpty() || !visible || !roomsVisible || !appUnlocked) return;
         int screen = viewVersion;
         int attempt = ++developerCaptureAttempt;
-        developerCaptureProfile = null;
+        if (measureRoomOpen) roomTimingKey = null;
+        else developerCaptureProfile = null;
         String profile = accountKey();
         requests.execute(() -> {
             try {
@@ -4175,7 +4215,18 @@ public final class MainActivity extends Activity {
                 main.post(() -> {
                     if (destroyed || attempt != developerCaptureAttempt || screen != viewVersion
                         || !visible || !roomsVisible || !profile.equals(accountKey())) return;
-                    if (allowed) {
+                    if (allowed && measureRoomOpen) {
+                        roomTimingKey = key;
+                        long sessionLengthMs = 15 * 60 * 1000L;
+                        long expiresAt = SystemClock.elapsedRealtime() + sessionLengthMs;
+                        roomTimingExpiresAt = expiresAt;
+                        roomTimingSamples = 0;
+                        roomTimingLog.clear();
+                        main.postDelayed(() -> {
+                            if (roomTimingExpiresAt == expiresAt) roomTimingKey = null;
+                        }, sessionLengthMs);
+                        toast("Room timing is on for the next five room opens.");
+                    } else if (allowed) {
                         developerCaptureProfile = profile;
                         toast("Screenshots enabled for the next room until you leave it or background Husky.");
                     } else {
@@ -4264,9 +4315,117 @@ public final class MainActivity extends Activity {
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         applyEdgeToEdgeInsets(page, header, 18, 14, 18, 14);
-        setContentView(page);
+        setBaseScreen(page);
         setChatCaptureProtected(roomId != null);
         page.requestApplyInsets();
+    }
+
+    private void setBaseScreen(View page) {
+        finishScreenTransition();
+        FrameLayout host = new FrameLayout(this);
+        host.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(host);
+    }
+
+    private LinearLayout openScreen(String title, String detail) {
+        return openScreen(title, detail, null);
+    }
+
+    private LinearLayout openScreen(String title, String detail, Consumer<LinearLayout> populate) {
+        finishScreenTransition();
+        hideKeyboard();
+        ViewGroup content = findViewById(android.R.id.content);
+        FrameLayout host = (FrameLayout) content.getChildAt(0);
+        View previous = host.getChildAt(host.getChildCount() - 1);
+        Runnable previousBack = screenBack;
+        TextView previousStatus = status;
+        boolean wasRoomsVisible = roomsVisible;
+        int statusBar = getWindow().getStatusBarColor();
+        int navigationBar = getWindow().getNavigationBarColor();
+        int systemUi = getWindow().getDecorView().getSystemUiVisibility();
+        roomsVisible = false;
+
+        LinearLayout page = column();
+        page.setBackgroundColor(cBg());
+        page.setClickable(true);
+        page.setAccessibilityPaneTitle(title);
+        LinearLayout header = row();
+        header.setBackgroundColor(cBar());
+        header.addView(iconAction(R.drawable.ic_screen_back, "Back", this::navigateBack));
+        LinearLayout heading = column();
+        heading.addView(label(title, 22, WHITE, true));
+        if (!detail.isEmpty()) heading.addView(label(detail, 13, cHeaderSub()));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout body = column();
+        body.setPadding(dp(16), dp(14), dp(16), dp(16));
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (populate != null) {
+            Runnable reload = () -> populate.accept(body);
+            page.setTag(reload);
+            reload.run();
+        }
+        applyEdgeToEdgeInsets(page, header, 4, 4, 16, 4);
+        host.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        page.requestApplyInsets();
+
+        int previousAccessibility = previous.getImportantForAccessibility();
+        previous.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        screenBack = () -> {
+            finishScreenTransition();
+            hideKeyboard();
+            screenBack = previousBack;
+            status = previousStatus;
+            roomsVisible = wasRoomsVisible;
+            if (previous.getTag() instanceof Runnable reload) reload.run();
+            previous.setVisibility(View.VISIBLE);
+            previous.setImportantForAccessibility(previousAccessibility);
+            page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            getWindow().setStatusBarColor(statusBar);
+            getWindow().setNavigationBarColor(navigationBar);
+            getWindow().getDecorView().setSystemUiVisibility(systemUi);
+            slideScreens(host, page, previous, false, () -> {
+                host.removeView(page);
+                if (wasRoomsVisible) main.post(() -> {
+                    if (roomsVisible && host.isAttachedToWindow() && !openPendingNotificationRoom()) fetchRooms();
+                });
+            });
+        };
+        slideScreens(host, previous, page, true, () -> previous.setVisibility(View.INVISIBLE));
+        return body;
+    }
+
+    private void slideScreens(FrameLayout host, View outgoing, View incoming, boolean forward, Runnable finish) {
+        int width = host.getWidth();
+        if (width == 0 || !ValueAnimator.areAnimatorsEnabled()) {
+            finish.run();
+            return;
+        }
+        float offset = width * 0.22f;
+        // Set the incoming position before the first frame to avoid flashing the new page.
+        incoming.setTranslationX(forward ? width : -offset);
+        screenTransition = new AnimatorSet();
+        screenTransition.playTogether(
+            ObjectAnimator.ofFloat(outgoing, View.TRANSLATION_X, forward ? -offset : width),
+            ObjectAnimator.ofFloat(incoming, View.TRANSLATION_X, 0f));
+        screenTransition.setDuration(230);
+        screenTransition.setInterpolator(new DecelerateInterpolator());
+        screenTransition.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                outgoing.setTranslationX(0f);
+                screenTransition = null;
+                finish.run();
+            }
+        });
+        screenTransition.start();
+    }
+
+    private void finishScreenTransition() {
+        if (screenTransition != null) screenTransition.end();
     }
 
     private void hideKeyboard() {
