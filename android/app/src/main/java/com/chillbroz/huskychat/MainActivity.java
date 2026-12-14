@@ -138,7 +138,11 @@ public final class MainActivity extends Activity {
 
     private LinearLayout root;
     private TextView status;
+    private TextView roomTitle;
+    private TextView roomAvatar;
     private TextView roomSubtitle;
+    private ProgressBar roomLoadingBar;
+    private View[] roomLoadingControls;
     private TextView topUsernameBtn;
     private View settingsActionBtn;
     private TextView mutedBanner;
@@ -1289,7 +1293,15 @@ public final class MainActivity extends Activity {
     }
 
     private void joinRoom(String rawCode, String password, String displayName) {
-        joinRoom(rawCode, password, displayName, "Room " + rawCode);
+        String title = "Room " + rawCode;
+        for (int i = 0; i < cachedRooms.length(); i++) {
+            JSONObject room = cachedRooms.optJSONObject(i);
+            if (room != null && rawCode.equalsIgnoreCase(room.optString("id"))) {
+                title = room.optString("name", title);
+                break;
+            }
+        }
+        joinRoom(rawCode, password, displayName, title);
     }
 
     private void joinRoom(String rawCode, String password, String displayName, String title) {
@@ -1302,13 +1314,11 @@ public final class MainActivity extends Activity {
         long started = SystemClock.elapsedRealtime();
         boolean showLoading = roomId == null;
         if (showLoading) {
-            simpleScreen(title, "Opening room…");
-            ProgressBar indicator = new ProgressBar(this);
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(30), dp(30));
-            size.gravity = Gravity.CENTER_HORIZONTAL;
-            root.addView(indicator, size);
-            root.addView(waButton("Cancel", false, this::navigateBack));
             openingRoom = true;
+            roomsVisible = false;
+            viewVersion++;
+            hideKeyboard();
+            buildRoomScreen(title, code, false);
         }
         boolean anonymous = !signedInAccount && displayName.isEmpty() && password.isEmpty();
         JSONObject body = json("password", password, "displayName", displayName, "anonymous", anonymous,
@@ -1325,7 +1335,6 @@ public final class MainActivity extends Activity {
                     if (destroyed || version != viewVersion) return;
                     busy = false;
                     joiningRoom = false;
-                    openingRoom = false;
                     JSONObject mem = data.optJSONObject("member");
                     roomAdminKey = (mem != null && "admin".equals(mem.optString("role")) && headerKey != null)
                         ? headerKey : "";
@@ -1368,6 +1377,8 @@ public final class MainActivity extends Activity {
             if (roomId == null) showRooms();
             return;
         }
+        boolean reuseRoomScreen = openingRoom;
+        openingRoom = false;
         roomsVisible = false;
         roomId = room.optString("id");
         getPreferences(MODE_PRIVATE).edit().putString("room_profile",accountKey()).apply();
@@ -1400,10 +1411,25 @@ public final class MainActivity extends Activity {
         viewVersion++;
         hideKeyboard();
 
+        String roomName = room.optString("name", roomId);
+        if (reuseRoomScreen) updateRoomTitle(roomName);
+        else buildRoomScreen(roomName, roomId, true);
+
+        applySharedText();
+        if (data.optJSONArray("messages") != null && mem != null) {
+            displayThread(data);
+            main.removeCallbacks(refresh);
+            main.postDelayed(refresh, HuskyPush.registered(this, roomId) ? 20000 : 4000);
+        } else {
+            scheduleRefresh();
+        }
+    }
+
+    private void buildRoomScreen(String roomName, String code, boolean animateEntrance) {
         LinearLayout page = column();
         page.setBackgroundColor(cBg());
 
-        // WhatsApp Chat Top Bar (no back/leave arrow — use system Back or Leave in ⋮)
+        // Chat top bar. System Back also works while a room is loading.
         LinearLayout topBar = column();
         topBar.setBackgroundColor(cBar());
         LinearLayout chatHeader = row();
@@ -1411,25 +1437,25 @@ public final class MainActivity extends Activity {
         chatTopBar = topBar;
         regularChatHeader = chatHeader;
 
-        String roomName = room.optString("name", roomId);
-        TextView avatar = new TextView(this);
-        avatar.setText(roomName.isEmpty() ? "H" : roomName.substring(0, 1).toUpperCase(Locale.ROOT));
-        avatar.setTextSize(16);
-        avatar.setTypeface(Typeface.DEFAULT_BOLD);
-        avatar.setTextColor(WHITE);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(shape(AVATAR_COLORS[Math.abs(roomId.hashCode()) % AVATAR_COLORS.length], 19));
+        roomAvatar = new TextView(this);
+        roomAvatar.setTextSize(16);
+        roomAvatar.setTypeface(Typeface.DEFAULT_BOLD);
+        roomAvatar.setTextColor(WHITE);
+        roomAvatar.setGravity(Gravity.CENTER);
+        roomAvatar.setBackground(shape(AVATAR_COLORS[Math.abs(code.hashCode()) % AVATAR_COLORS.length], 19));
         LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         avLp.rightMargin = dp(10);
-        chatHeader.addView(avatar, avLp);
+        chatHeader.addView(roomAvatar, avLp);
 
         LinearLayout titleCol = column();
-        TextView titleView = label(roomName, 17, WHITE, true);
-        titleView.setSingleLine();
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        roomSubtitle = label("Room " + roomId, 14, cHeaderSub());
+        roomTitle = label("", 17, WHITE, true);
+        roomTitle.setSingleLine();
+        roomTitle.setEllipsize(TextUtils.TruncateAt.END);
+        updateRoomTitle(roomName);
+        roomSubtitle = label("Loading messages…", 14, cHeaderSub());
         roomSubtitle.setSingleLine(false);
-        titleCol.addView(titleView);
+        roomSubtitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        titleCol.addView(roomTitle);
         titleCol.addView(roomSubtitle);
         titleCol.setOnClickListener(v -> showRoomInfoDialog());
         chatHeader.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1456,7 +1482,7 @@ public final class MainActivity extends Activity {
         settingsActionBtn = iconAction(R.drawable.ic_room_settings, "Room settings", this::showRoomSettingsDialog);
         settingsActionBtn.setVisibility("admin".equals(myRole) ? View.VISIBLE : View.GONE);
         chatHeader.addView(settingsActionBtn);
-        chatHeader.addView(overflowAction(anchor -> {
+        TextView roomOverflow = overflowAction(anchor -> {
             PopupMenu menu = new PopupMenu(this, anchor);
             menu.getMenu().add(0, 8, 0, "Search messages");
             menu.getMenu().add(0, 1, 0, "Edit my username");
@@ -1480,8 +1506,17 @@ public final class MainActivity extends Activity {
                 return true;
             });
             menu.show();
-        }));
+        });
+        chatHeader.addView(roomOverflow);
         page.addView(topBar);
+
+        roomLoadingBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        roomLoadingBar.setIndeterminate(true);
+        roomLoadingBar.setIndeterminateTintList(ColorStateList.valueOf(WA_FAB));
+        roomLoadingBar.setPadding(0, 0, 0, 0);
+        roomLoadingBar.setMinimumHeight(0);
+        roomLoadingBar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        page.addView(roomLoadingBar, new LinearLayout.LayoutParams(-1, dp(2)));
 
         status = label("", 13, cDanger());
         status.setPadding(dp(12), dp(2), dp(12), dp(2));
@@ -1586,21 +1621,25 @@ public final class MainActivity extends Activity {
         setChatCaptureProtected(true);
         chatFrame = new FrameLayout(this);
         chatFrame.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        roomLoadingControls = new View[] {titleCol, roomOverflow, emojiBtn, gifBtn};
+        for (View control : roomLoadingControls) control.setEnabled(false);
+        topUsernameBtn.setVisibility(View.GONE);
+        settingsActionBtn.setVisibility(View.GONE);
+        composer.setEnabled(false);
+        sendButton.setEnabled(false);
+        sendButton.setAlpha(0.55f);
         setContentView(chatFrame);
-        page.setAlpha(0f);
-        page.setTranslationX(dp(24));
-        page.animate().alpha(1f).translationX(0f).setDuration(170).start();
-        page.requestApplyInsets();
-
-        applySharedText();
-        if (data.optJSONArray("messages") != null && data.optJSONObject("member") != null) {
-            displayThread(data);
-            main.removeCallbacks(refresh);
-            main.postDelayed(refresh, HuskyPush.registered(this, roomId) ? 20000 : 4000);
-        } else {
-            appendPendingMessages();
-            scheduleRefresh();
+        if (animateEntrance) {
+            page.setAlpha(0f);
+            page.setTranslationX(dp(24));
+            page.animate().alpha(1f).translationX(0f).setDuration(170).start();
         }
+        page.requestApplyInsets();
+    }
+
+    private void updateRoomTitle(String name) {
+        roomTitle.setText(name);
+        roomAvatar.setText(name.isEmpty() ? "H" : name.substring(0, 1).toUpperCase(Locale.ROOT));
     }
 
     private LinearLayout buildPickerDrawer() {
@@ -1841,6 +1880,8 @@ public final class MainActivity extends Activity {
                     if (error instanceof HuskyApi.ApiException apiError && (apiError.status == 404 || apiError.status == 403)) {
                         toast(error.getMessage());
                         showRooms();
+                    } else if (roomLoadingBar.getVisibility() == View.VISIBLE) {
+                        showError(error);
                     }
                 });
             }
@@ -2074,6 +2115,14 @@ public final class MainActivity extends Activity {
             return;
         }
         currentThread = data;
+        if (roomLoadingBar.getVisibility() == View.VISIBLE) {
+            roomLoadingBar.setVisibility(View.GONE);
+            status.setVisibility(View.GONE);
+            for (View control : roomLoadingControls) control.setEnabled(true);
+            topUsernameBtn.setVisibility(View.VISIBLE);
+            sendButton.setAlpha(1f);
+            roomSubtitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        }
         supportsSendRetry = data.optBoolean("idempotentSend", supportsSendRetry);
         olderMessagesBefore = data.optLong("olderBefore", 0);
         olderMessagesButton.setVisibility(olderMessagesBefore > 0 ? View.VISIBLE : View.GONE);
