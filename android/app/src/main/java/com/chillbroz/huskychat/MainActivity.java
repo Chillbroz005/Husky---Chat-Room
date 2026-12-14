@@ -2230,7 +2230,10 @@ public final class MainActivity extends Activity {
                 }
             }
             notificationBaselineReady = true;
-            if (incoming && visible) playNotificationSound();
+            if (incoming && visible) {
+                playNotificationSound();
+                HuskyNotifications.vibrateForegroundMessage(this);
+            }
         }
 
         Map<Long, JSONObject> byId = new HashMap<>();
@@ -3407,6 +3410,23 @@ public final class MainActivity extends Activity {
             toast(checked ? "Message notifications enabled." : "Message notifications muted.");
         });
         box.addView(notifToggle);
+        Button vibration = waButton("Vibration · " + HuskyNotifications.vibrationMode(this).label, false,
+            () -> {});
+        vibration.setOnClickListener(view -> {
+            HuskyNotifications.VibrationMode[] modes = HuskyNotifications.VibrationMode.values();
+            String[] choices = new String[modes.length];
+            for (int i = 0; i < modes.length; i++) choices[i] = modes[i].label;
+            roomAwareDialog()
+                .setTitle("Notification vibration")
+                .setSingleChoiceItems(choices, HuskyNotifications.vibrationMode(this).ordinal(), (dialog, which) -> {
+                    HuskyNotifications.setVibrationMode(this, modes[which]);
+                    vibration.setText("Vibration · " + modes[which].label);
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+        });
+        box.addView(vibration);
         CheckBox previews=new CheckBox(this);
         previews.setText("Show message previews");previews.setTextColor(cInk());
         previews.setChecked(getPreferences(MODE_PRIVATE).getBoolean("notif_preview",true));
