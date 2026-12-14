@@ -17,6 +17,7 @@ import android.media.AudioAttributes;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -48,6 +49,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewConfiguration;
@@ -214,6 +216,7 @@ public final class MainActivity extends Activity {
     private String username = "";
     private boolean signedInAccount;
     private String roomId;
+    private String screenshotRoomId;
     private String roomAdminKey = "";
     private String myRole = "member";
     private boolean amCreator;
@@ -435,6 +438,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        if (screenshotRoomId != null) {
+            screenshotRoomId = null;
+            setChatCaptureProtected(roomId != null || openingRoom);
+        }
         visible = false;
         HuskyPush.visibleRoom = "";
         HuskyPush.visibleListener = null;
@@ -718,6 +725,7 @@ public final class MainActivity extends Activity {
         roomSearch = null;
         pendingRoomKey = null;
         pendingViews.clear();
+        screenshotRoomId = null;
         roomId = null;
         roomAdminKey = "";
         myRole = "member";
@@ -1381,6 +1389,7 @@ public final class MainActivity extends Activity {
         openingRoom = false;
         roomsVisible = false;
         roomId = room.optString("id");
+        screenshotRoomId = null;
         getPreferences(MODE_PRIVATE).edit().putString("room_profile",accountKey()).apply();
         RoomState.reconcile(this,room);
         HuskyPush.visibleRoom = roomId;
@@ -1412,8 +1421,12 @@ public final class MainActivity extends Activity {
         hideKeyboard();
 
         String roomName = room.optString("name", roomId);
-        if (reuseRoomScreen) updateRoomTitle(roomName);
-        else buildRoomScreen(roomName, roomId, true);
+        if (reuseRoomScreen) {
+            updateRoomTitle(roomName);
+            setChatCaptureProtected(true);
+        } else {
+            buildRoomScreen(roomName, roomId, true);
+        }
 
         applySharedText();
         if (data.optJSONArray("messages") != null && mem != null) {
@@ -1491,7 +1504,8 @@ public final class MainActivity extends Activity {
             menu.getMenu().add(0, 4, 3, "Share invite");
             menu.getMenu().add(0, 5, 4, "Open in browser");
             if ("admin".equals(myRole)) menu.getMenu().add(0, 6, 5, "Room settings");
-            menu.getMenu().add(0, 7, 6, "Leave room");
+            menu.getMenu().add(0, 9, 6, screenshotsAllowed() ? "Block screenshots" : "Allow screenshots");
+            menu.getMenu().add(0, 7, 7, "Leave room");
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1 -> showRenameDialog();
@@ -1502,6 +1516,7 @@ public final class MainActivity extends Activity {
                     case 6 -> showRoomSettingsDialog();
                     case 7 -> { busy = false; leaveRoom(true); }
                     case 8 -> showMessageSearch(topBar, chatHeader);
+                    case 9 -> toggleRoomScreenshots();
                 }
                 return true;
             });
@@ -1534,6 +1549,7 @@ public final class MainActivity extends Activity {
         messages = column();
         messages.setPadding(dp(10), dp(10), dp(10), dp(10));
         messages.setGravity(Gravity.BOTTOM);
+        messages.setClipChildren(false);
         thread.addView(messages);
         page.addView(thread, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -2252,9 +2268,9 @@ public final class MainActivity extends Activity {
                 if (!mine && blocked.contains(message.optString("senderId"))) continue;
 
                 MessageBubble bubble = new MessageBubble(message, touchSlop);
-                bubble.setBackground(shape(mine ? cOutgoing() : cCard(), 14));
-                bubble.setElevation(dp(1));
-                bubble.setPadding(dp(11), dp(7), dp(11), dp(6));
+                bubble.content.setBackground(shape(mine ? cOutgoing() : cCard(), 14));
+                bubble.content.setElevation(dp(1));
+                bubble.content.setPadding(dp(11), dp(7), dp(11), dp(6));
                 bubble.setLayoutParams(bubbleLayout(mine));
 
                 String sender = message.optString("displayName", "Member");
@@ -2262,7 +2278,7 @@ public final class MainActivity extends Activity {
                 if (!mine) {
                     String senderLabel = sender + ("admin".equals(message.optString("role")) ? " · ADMIN" : "");
                     senderView = label(senderLabel, 12, cAccent(), true);
-                    bubble.addView(senderView);
+                    bubble.content.addView(senderView);
                 }
 
                 long rId = message.optLong("replyToId");
@@ -2274,8 +2290,8 @@ public final class MainActivity extends Activity {
                     quote.addView(label(parent.optString("displayName", "Member"), 11, cAccent(), true));
                     String parentText = "gif".equals(parent.optString("kind")) ? "GIF / Sticker" : parent.optString("text", "");
                     quote.addView(label(parentText, 12, cMuted()));
-                    bubble.addView(quote);
-                    bubble.addView(space(3));
+                    bubble.content.addView(quote);
+                    bubble.content.addView(space(3));
                 }
 
                 TextView bodyView = null;
@@ -2286,30 +2302,25 @@ public final class MainActivity extends Activity {
                         img.setScaleType(ImageView.ScaleType.FIT_CENTER);
                         img.setAdjustViewBounds(true);
                         LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(dp(190), dp(140));
-                        bubble.addView(img, imgLp);
+                        bubble.content.addView(img, imgLp);
                         MediaLoader.load(img, gifUrl);
                     }
                     String caption = message.optString("text", "");
                     if (!caption.isEmpty()) {
                         bodyView = label(caption, 14, cInk());
-                        bubble.addView(bodyView);
+                        bubble.content.addView(bodyView);
                     }
                 } else {
                     bodyView = label(message.optString("text"), 15, cInk());
                     Linkify.addLinks(bodyView, Linkify.WEB_URLS);
                     bodyView.setLinkTextColor(cLink());
                     bodyView.setMovementMethod(LinkMovementMethod.getInstance());
-                    bubble.addView(bodyView);
+                    bubble.content.addView(bodyView);
                 }
                 bubble.setTag(new SearchableMessage(messageId, sender, senderView, bodyView));
 
                 LinearLayout footer = row();
                 footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-                TextView reactionBadge = reactionBadge(message);
-                if (!mine && reactionBadge != null) {
-                    footer.addView(reactionBadge);
-                    footer.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-                }
                 if (message.optLong("createdAt") > 0) {
                     String stamp = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(message.optLong("createdAt")))
                         + (message.optLong("editedAt") > 0 ? " · edited" : "");
@@ -2323,8 +2334,8 @@ public final class MainActivity extends Activity {
                     sent.setContentDescription("Sent");
                     footer.addView(sent);
                 }
-                if (mine && reactionBadge != null) footer.addView(reactionBadge);
-                if (footer.getChildCount() > 0) bubble.addView(footer);
+                if (footer.getChildCount() > 0) bubble.content.addView(footer);
+                bubble.setReactionBadge(reactionBadge(message));
 
                 rememberMessageView(messageId, viewKey, bubble, messageIndex++);
             }
@@ -2375,11 +2386,8 @@ public final class MainActivity extends Activity {
         if (total > 1) summary += " " + total;
         TextView badge = label(summary, 11, cInk());
         badge.setBackground(shape(cEvent(), 10));
+        badge.setIncludeFontPadding(false);
         badge.setPadding(dp(5), 0, dp(5), 0);
-        badge.setTranslationY(dp(4));
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, -2);
-        size.setMargins(dp(4), 0, dp(4), 0);
-        badge.setLayoutParams(size);
         badge.setContentDescription(total + " reactions. Tap to view or change.");
         badge.setOnClickListener(v -> {
             if (emojis.size() == 1) toggleReaction(message.optLong("id"), emojis.get(0));
@@ -2389,8 +2397,10 @@ public final class MainActivity extends Activity {
         return badge;
     }
 
-    private final class MessageBubble extends LinearLayout {
+    private final class MessageBubble extends FrameLayout {
         private final JSONObject message;
+        private final LinearLayout content;
+        private TextView badge;
         private final int touchSlop;
         private final Runnable hold = this::performLongClick;
         private float downX;
@@ -2403,15 +2413,54 @@ public final class MainActivity extends Activity {
             super(MainActivity.this);
             this.message = message;
             this.touchSlop = touchSlop;
-            setOrientation(VERTICAL);
-            setOnClickListener(view -> showQuickReactionBar(message));
+            content = column();
+            addView(content, new FrameLayout.LayoutParams(-2, -2));
+            setClipChildren(false);
+            setOnClickListener(view -> {
+                if (selectedBubble == this) clearMessageSelection();
+                else selectMessage(this, false);
+            });
             setOnLongClickListener(view -> {
                 if (!held && !swiping) {
                     held = true;
-                    selectMessage(this);
+                    selectMessage(this, true);
                 }
                 return true;
             });
+        }
+
+        void setReactionBadge(TextView reaction) {
+            if (reaction == null) return;
+            badge = reaction;
+            // Use the existing bottom margin for the badge hit area, without growing the row.
+            LinearLayout.LayoutParams row = (LinearLayout.LayoutParams) getLayoutParams();
+            row.bottomMargin -= dp(3);
+            addView(badge, new FrameLayout.LayoutParams(-2, -2));
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            content.measure(widthSpec, heightSpec);
+            int width = content.getMeasuredWidth();
+            int height = content.getMeasuredHeight();
+            if (badge != null) {
+                badge.measure(View.MeasureSpec.makeMeasureSpec(dp(96), View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                height += dp(3);
+            }
+            setMeasuredDimension(width, height);
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int width = getWidth(), contentHeight = content.getMeasuredHeight();
+            content.layout(0, 0, width, contentHeight);
+            if (badge == null) return;
+            int badgeWidth = badge.getMeasuredWidth();
+            int x = message.optBoolean("isMine") ? width - badgeWidth - dp(5) : dp(5);
+            int y = contentHeight - dp(7);
+            int badgeBottom = y + badge.getMeasuredHeight();
+            badge.layout(x, y, x + badgeWidth, badgeBottom);
+            setTouchDelegate(new TouchDelegate(new Rect(Math.max(0, x), Math.max(0, y - dp(8)),
+                Math.min(width, x + badgeWidth), Math.min(getHeight(), badgeBottom)), badge));
         }
 
         private void cancelChildGesture(MotionEvent event) {
@@ -2480,32 +2529,34 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void selectMessage(MessageBubble bubble) {
+    private void selectMessage(MessageBubble bubble, boolean showActions) {
         if (roomSearch != null) roomSearch.close();
         clearMessageSelection();
         selectedBubble = bubble;
-        bubble.setForeground(shape(0x3325d366, 14));
         JSONObject message = bubble.message;
         long id = message.optLong("id");
         boolean mine = message.optBoolean("isMine");
-        LinearLayout toolbar = row();
-        toolbar.addView(selectionAction("←", "Clear selection", this::clearMessageSelection));
-        toolbar.addView(label("1 selected", 15, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
-        if (mine && "text".equals(message.optString("kind", "text"))) {
-            toolbar.addView(selectionAction("Edit", "Edit message", () -> {
-                clearMessageSelection();
-                showEditMessageDialog(id, message.optString("text"));
-            }));
+        if (showActions) {
+            bubble.content.setForeground(shape(0x3325d366, 14));
+            LinearLayout toolbar = row();
+            toolbar.addView(selectionAction("←", "Clear selection", this::clearMessageSelection));
+            toolbar.addView(label("1 selected", 15, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
+            if (mine && "text".equals(message.optString("kind", "text"))) {
+                toolbar.addView(selectionAction("Edit", "Edit message", () -> {
+                    clearMessageSelection();
+                    showEditMessageDialog(id, message.optString("text"));
+                }));
+            }
+            if (mine || "admin".equals(myRole)) {
+                toolbar.addView(selectionAction("Delete", "Delete message", () -> {
+                    clearMessageSelection();
+                    confirmMessageDeletion(id);
+                }));
+            }
+            regularChatHeader.setVisibility(View.GONE);
+            selectionHeader = toolbar;
+            chatTopBar.addView(toolbar);
         }
-        if (mine || "admin".equals(myRole)) {
-            toolbar.addView(selectionAction("Delete", "Delete message", () -> {
-                clearMessageSelection();
-                confirmMessageDeletion(id);
-            }));
-        }
-        regularChatHeader.setVisibility(View.GONE);
-        selectionHeader = toolbar;
-        chatTopBar.addView(toolbar);
 
         LinearLayout picker = row();
         picker.setBackground(shape(cCard(), 20));
@@ -2520,6 +2571,17 @@ public final class MainActivity extends Activity {
                 toggleReaction(id, emoji);
             });
             picker.addView(option);
+        }
+        if (!showActions && !mine) {
+            TextView safety = label("⋯", 18, cInk(), true);
+            safety.setGravity(Gravity.CENTER);
+            safety.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(44)));
+            safety.setContentDescription("Safety options");
+            safety.setOnClickListener(v -> {
+                clearMessageSelection();
+                showMessageSafetyOptions(message);
+            });
+            picker.addView(safety);
         }
         selectionPicker = picker;
         picker.setAlpha(0f);
@@ -2566,10 +2628,10 @@ public final class MainActivity extends Activity {
 
     private void clearMessageSelection() {
         if (selectedBubble == null) return;
-        selectedBubble.setForeground(null);
+        selectedBubble.content.setForeground(null);
         selectedBubble = null;
         chatFrame.removeView(selectionPicker);
-        chatTopBar.removeView(selectionHeader);
+        if (selectionHeader != null) chatTopBar.removeView(selectionHeader);
         selectionPicker = null;
         selectionHeader = null;
         regularChatHeader.setVisibility(View.VISIBLE);
@@ -2597,30 +2659,6 @@ public final class MainActivity extends Activity {
             InputMethodManager imm = getSystemService(InputMethodManager.class);
             if (imm != null) imm.showSoftInput(composer, InputMethodManager.SHOW_IMPLICIT);
         }
-    }
-
-    private void showQuickReactionBar(JSONObject message) {
-        long msgId = message.optLong("id");
-        LinearLayout reactBar = row();
-        reactBar.setGravity(Gravity.CENTER_HORIZONTAL);
-        reactBar.setPadding(dp(12), dp(14), dp(12), dp(14));
-        AlertDialog.Builder builder = roomAwareDialog().setView(reactBar);
-        if (!message.optBoolean("isMine")) {
-            builder.setNeutralButton("Safety options", (dialog, which) -> showMessageSafetyOptions(message));
-        }
-        AlertDialog dialog = builder.create();
-        for (String emoji : REACTIONS) {
-            TextView btn = new TextView(this);
-            btn.setText(emoji);
-            btn.setTextSize(26);
-            btn.setPadding(dp(8), dp(6), dp(8), dp(6));
-            btn.setOnClickListener(v -> {
-                dialog.dismiss();
-                toggleReaction(msgId, emoji);
-            });
-            reactBar.addView(btn);
-        }
-        dialog.show();
     }
 
     private void showMessageSafetyOptions(JSONObject message) {
@@ -3946,9 +3984,21 @@ public final class MainActivity extends Activity {
     // =========================================================================
     // UI HELPERS
     // =========================================================================
+    private boolean screenshotsAllowed() {
+        return roomId != null && roomId.equals(screenshotRoomId);
+    }
+
+    private void toggleRoomScreenshots() {
+        if (roomId == null) return;
+        screenshotRoomId = screenshotsAllowed() ? null : roomId;
+        setChatCaptureProtected(true);
+        toast(screenshotsAllowed() ? "Screenshots allowed until you leave this room or app."
+            : "Screenshots blocked in this room.");
+    }
+
     private void setChatCaptureProtected(boolean inRoom) {
         if (isEmulator()) return;
-        if (inRoom) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (inRoom && !screenshotsAllowed()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!inRoom);
     }
