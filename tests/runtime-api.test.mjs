@@ -953,6 +953,20 @@ test('runtime: all-room push keeps locked rooms subscribed and never transmits t
   assert.equal(requests.length,1);const payload=requests[0].message.data;
   assert.equal(payload.locked,'1');assert.equal(payload.body,'Message received');assert.equal(payload.mentioned,'1');
   assert.ok(!JSON.stringify(payload).includes('private content'));
+
+  await DB.prepare('UPDATE messages SET text=? WHERE id=?').bind('hello @ALL!',message.id).run();
+  const now=Date.now();
+  for(let i=0;i<101;i++){
+   const visitorId='guest-'+i;
+   await DB.prepare('INSERT INTO members(room_id,visitor_id,display_name,joined_at,last_seen) VALUES(?,?,?,?,?)')
+    .bind(locked,visitorId,'Member '+i,now,now).run();
+   await DB.prepare('INSERT INTO push_subscriptions(token,visitor_id,room_id,updated_at) VALUES(?,?,?,?)')
+    .bind('broadcast-device-token-'+i,visitorId,locked,now).run();
+  }
+  requests.length=0;
+  await sendRoomPush(DB,env,locked,message.id);
+  assert.equal(new Set(requests.map(({message})=>message.token)).size,102);
+  assert.ok(requests.every(({message})=>message.data.mentioned==='1'&&message.data.body==='Message received'));
  }finally{globalThis.fetch=original;}
 });
 test('mention detection uses complete usernames',()=>{

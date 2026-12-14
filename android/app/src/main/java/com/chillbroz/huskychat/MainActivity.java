@@ -164,6 +164,11 @@ public final class MainActivity extends Activity {
     private boolean openingRoom;
     private boolean joiningRoom;
     private EditText composer;
+    private ScrollView mentionPicker;
+    private LinearLayout mentionChoices;
+    private List<String> visibleMentions = List.of();
+    private int completedMentionCursor = -1;
+    private final Runnable updateMentions = this::showMentionSuggestions;
     private Button sendButton;
 
     // Inline WhatsApp-style Emoji / GIF / Sticker drawer
@@ -1605,7 +1610,18 @@ public final class MainActivity extends Activity {
         replyBanner.addView(cancelReply);
         page.addView(replyBanner);
 
-        // WhatsApp Bottom Composer Bar
+        mentionChoices = column();
+        mentionPicker = new ScrollView(this);
+        mentionPicker.setBackground(shape(cCard(), 12));
+        mentionPicker.addView(mentionChoices);
+        mentionPicker.setVisibility(View.GONE);
+        visibleMentions = List.of();
+        completedMentionCursor = -1;
+        LinearLayout.LayoutParams mentionLayout = new LinearLayout.LayoutParams(-1, dp(168));
+        mentionLayout.setMargins(dp(8), 0, dp(8), 0);
+        page.addView(mentionPicker, mentionLayout);
+
+        // Bottom composer bar.
         LinearLayout composerBar = row();
         composerBar.setPadding(dp(8), dp(6), dp(8), dp(6));
         composerBar.setBackgroundColor(cBg());
@@ -1628,7 +1644,15 @@ public final class MainActivity extends Activity {
         gifBtn.setOnClickListener(v -> togglePicker("gif"));
         pill.addView(gifBtn);
 
-        composer = new EditText(this);
+        composer = new EditText(this) {
+            @Override protected void onSelectionChanged(int start, int end) {
+                super.onSelectionChanged(start, end);
+                if (this == composer) {
+                    if (end != completedMentionCursor) completedMentionCursor = -1;
+                    scheduleMentionSuggestions();
+                }
+            }
+        };
         composer.setHint("Message");
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         composer.setMaxLines(4);
@@ -1640,6 +1664,15 @@ public final class MainActivity extends Activity {
         composer.setPadding(dp(8), dp(10), dp(6), dp(10));
         composer.setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus && pickerDrawer != null) pickerDrawer.setVisibility(View.GONE);
+            scheduleMentionSuggestions();
+        });
+        composer.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                completedMentionCursor = -1;
+                scheduleMentionSuggestions();
+            }
         });
         pill.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
         composerBar.addView(pill, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1678,6 +1711,91 @@ public final class MainActivity extends Activity {
             page.animate().alpha(1f).translationX(0f).setDuration(170).start();
         }
         page.requestApplyInsets();
+    }
+
+    private void scheduleMentionSuggestions() {
+        composer.removeCallbacks(updateMentions);
+        composer.post(updateMentions);
+    }
+
+    private void showMentionSuggestions() {
+        if (roomId == null || currentThread == null || !composer.isEnabled() || !composer.hasFocus()) {
+            mentionPicker.setVisibility(View.GONE);
+            return;
+        }
+        Editable text = composer.getText();
+        int cursor = composer.getSelectionEnd();
+        int start = RoomRules.mentionStart(text, cursor);
+        if (start < 0 || cursor == completedMentionCursor || composer.getSelectionStart() != cursor) {
+            mentionPicker.setVisibility(View.GONE);
+            return;
+        }
+        String prefix = text.subSequence(start + 1, cursor).toString().toLowerCase(Locale.ROOT);
+        JSONArray members = currentThread.optJSONArray("members");
+        Set<String> seen = new HashSet<>();
+        seen.add("all");
+        Set<String> blocked = blockedSenders();
+        List<String> names = new ArrayList<>();
+        if ("all".startsWith(prefix)) names.add("all");
+        for (int i = 0; members != null && i < members.length(); i++) {
+            JSONObject member = members.optJSONObject(i);
+            if (member == null || blocked.contains(member.optString("visitorId"))) continue;
+            String name = member.optString("displayName"), normalized = name.toLowerCase(Locale.ROOT);
+            if (!name.isEmpty() && !name.equalsIgnoreCase(myDisplayName) && normalized.startsWith(prefix)
+                && seen.add(normalized)) names.add(name);
+        }
+        if (names.isEmpty()) {
+            mentionPicker.setVisibility(View.GONE);
+            return;
+        }
+        if (!names.equals(visibleMentions)) {
+            visibleMentions = names;
+            mentionChoices.removeAllViews();
+            for (String name : names) {
+                addMentionChoice(name, "all".equals(name) ? "Mention everyone in this room" : null);
+            }
+            ViewGroup.LayoutParams size = mentionPicker.getLayoutParams();
+            size.height = Math.min(dp(168), names.size() * dp(46));
+            mentionPicker.setLayoutParams(size);
+            mentionPicker.scrollTo(0, 0);
+        }
+        mentionPicker.setVisibility(View.VISIBLE);
+    }
+
+    private void addMentionChoice(String name, String detail) {
+        LinearLayout option = column();
+        option.setGravity(Gravity.CENTER_VERTICAL);
+        option.setPadding(dp(14), 0, dp(14), 0);
+        option.addView(label("@" + name, 15, cInk(), true));
+        if (detail != null) option.addView(label(detail, 12, cMuted()));
+        option.setContentDescription(detail == null ? "Mention " + name : detail);
+        option.setOnClickListener(view -> insertMention(name));
+        mentionChoices.addView(option, new LinearLayout.LayoutParams(-1, dp(46)));
+    }
+
+    private void insertMention(String name) {
+        Editable text = composer.getText();
+        int cursor = composer.getSelectionEnd();
+        int start = RoomRules.mentionStart(text, cursor);
+        if (start < 0) return;
+        int end = cursor;
+        while (end < text.length()) {
+            int next = Character.codePointAt(text, end);
+            if (!Character.isLetterOrDigit(next) && next != '_') break;
+            end += Character.charCount(next);
+        }
+        String mention = "@" + name;
+        boolean hasSpace = end < text.length() && Character.isWhitespace(text.charAt(end));
+        if (!hasSpace) mention += " ";
+        if (text.length() - (end - start) + mention.length() > 255) {
+            toast("This mention would exceed the message limit.");
+            return;
+        }
+        text.replace(start, end, mention);
+        int position = start + mention.length() + (hasSpace ? 1 : 0);
+        composer.setSelection(position);
+        completedMentionCursor = position;
+        mentionPicker.setVisibility(View.GONE);
     }
 
     private void updateRoomTitle(String name) {
@@ -2193,6 +2311,7 @@ public final class MainActivity extends Activity {
         mutedBanner.setVisibility(amMuted ? View.VISIBLE : View.GONE);
         composer.setEnabled(!amMuted);
         sendButton.setEnabled(!amMuted && !sending);
+        if (composer.hasFocus()) scheduleMentionSuggestions();
 
         long expiresAt = room.optLong("expiresAt");
         String exp = expiresAt > 0 ? formatExpiryShort(expiresAt) : "";
