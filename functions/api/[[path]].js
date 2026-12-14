@@ -264,6 +264,17 @@ async function handleRequest({request,env,context}){
  if(!env.DB)return fail('Cloudflare D1 binding DB is missing. See README setup.',503);
  const db=env.DB.withSession('first-primary'),method=request.method,path=new URL(request.url).pathname.replace(/^\/api\/?/,'').split('/').filter(Boolean).map(decodeURIComponent),master=isMaster(request,env);
  try{
+  if(path.length===2&&path[0]==='developer'&&path[1]==='capture'&&method==='POST'){
+   const expected=env.HUSKY_DEVELOPER_KEY;
+   if(typeof expected!=='string'||!expected||expected.length>256)return fail('Developer capture is unavailable.',503);
+   const ip=request.headers.get('CF-Connecting-IP')||visitor(request);
+   if(!await consumeRateLimit(db,'developer_capture_ip',ip,5,15*60*1000))
+    return fail('Too many attempts. Try again in 15 minutes.',429);
+   const body=await request.json().catch(()=>null),key=body?.key;
+   if(typeof key!=='string'||!key||key.length>256||!constantTimeEqual(await digest(key),await digest(expected)))
+    return fail('Invalid developer key.',403);
+   return json({captureAllowed:true});
+  }
   const offeredMaster=request.headers.get('X-Master-Code')||'';if(offeredMaster&&!master){const ip=await digest(request.headers.get('CF-Connecting-IP')||visitor(request)),attempts=await db.prepare('SELECT COUNT(*) n FROM master_attempts WHERE visitor_id=? AND created_at>?').bind(ip,now()-900000).first();if((attempts?.n||0)>=5)return fail('Too many master-code attempts. Try again in 15 minutes.',429);await db.prepare('INSERT INTO master_attempts(visitor_id,created_at) VALUES(?,?)').bind(ip,now()).run()}
   await db.batch([pushAnchorStatement(db,method==='DELETE'&&path[0]==='rooms'&&path.length===2?path[1].toUpperCase():''),db.prepare('DELETE FROM rooms WHERE expires_at<=?').bind(now())]);
   if(path.length===1&&path[0]==='push'&&['POST','DELETE'].includes(method)){

@@ -40,6 +40,8 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
+import android.text.method.PasswordTransformationMethod;
+import android.text.method.SingleLineTransformationMethod;
 import android.text.style.CharacterStyle;
 import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
@@ -217,6 +219,8 @@ public final class MainActivity extends Activity {
     private boolean signedInAccount;
     private String roomId;
     private String screenshotRoomId;
+    private String developerCaptureProfile;
+    private int developerCaptureAttempt;
     private String roomAdminKey = "";
     private String myRole = "member";
     private boolean amCreator;
@@ -438,6 +442,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        developerCaptureAttempt++;
+        developerCaptureProfile = null;
         if (screenshotRoomId != null) {
             screenshotRoomId = null;
             setChatCaptureProtected(roomId != null || openingRoom);
@@ -801,7 +807,19 @@ public final class MainActivity extends Activity {
         topBar.addView(headerRow);
 
         // Inline WhatsApp-style Search Box
-        EditText searchInput = field("Search rooms or code", InputType.TYPE_CLASS_TEXT, 48);
+        EditText searchInput = field("Search rooms or code",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 260);
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        searchInput.setOnEditorActionListener((view, actionId, event) -> {
+            boolean submit = actionId == EditorInfo.IME_ACTION_SEARCH
+                || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_UP);
+            String entry = view.getText().toString();
+            if (!submit || !entry.startsWith("dev:")) return false;
+            view.setText("");
+            hideKeyboard();
+            verifyDeveloperCapture(entry.substring(4));
+            return true;
+        });
         searchInput.setBackground(shape(cHomeSearch(), 28));
         searchInput.setTextSize(17);
         searchInput.setTextColor(cInk());
@@ -867,10 +885,20 @@ public final class MainActivity extends Activity {
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                roomFilter = s == null ? "" : s.toString().trim().toLowerCase(Locale.ROOT);
+                String query = s.toString();
+                if (query.startsWith("dev:")) return;
+                roomFilter = query.trim().toLowerCase(Locale.ROOT);
                 renderRoomsList();
             }
-            @Override public void afterTextChanged(Editable s) {}
+            @Override public void afterTextChanged(Editable s) {
+                boolean developerEntry = s.toString().startsWith("dev:");
+                boolean masked = searchInput.getTransformationMethod() instanceof PasswordTransformationMethod;
+                if (developerEntry == masked) return;
+                int selection = searchInput.getSelectionEnd();
+                searchInput.setTransformationMethod(developerEntry ? PasswordTransformationMethod.getInstance()
+                    : SingleLineTransformationMethod.getInstance());
+                if (selection >= 0) searchInput.setSelection(Math.min(selection, searchInput.length()));
+            }
         });
 
         // Bottom Navigation: All Rooms | My Rooms | Archived
@@ -1389,7 +1417,8 @@ public final class MainActivity extends Activity {
         openingRoom = false;
         roomsVisible = false;
         roomId = room.optString("id");
-        screenshotRoomId = null;
+        screenshotRoomId = accountKey().equals(developerCaptureProfile) ? roomId : null;
+        developerCaptureProfile = null;
         getPreferences(MODE_PRIVATE).edit().putString("room_profile",accountKey()).apply();
         RoomState.reconcile(this,room);
         HuskyPush.visibleRoom = roomId;
@@ -1504,8 +1533,7 @@ public final class MainActivity extends Activity {
             menu.getMenu().add(0, 4, 3, "Share invite");
             menu.getMenu().add(0, 5, 4, "Open in browser");
             if ("admin".equals(myRole)) menu.getMenu().add(0, 6, 5, "Room settings");
-            menu.getMenu().add(0, 9, 6, screenshotsAllowed() ? "Block screenshots" : "Allow screenshots");
-            menu.getMenu().add(0, 7, 7, "Leave room");
+            menu.getMenu().add(0, 7, 6, "Leave room");
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1 -> showRenameDialog();
@@ -1516,7 +1544,6 @@ public final class MainActivity extends Activity {
                     case 6 -> showRoomSettingsDialog();
                     case 7 -> { busy = false; leaveRoom(true); }
                     case 8 -> showMessageSearch(topBar, chatHeader);
-                    case 9 -> toggleRoomScreenshots();
                 }
                 return true;
             });
@@ -3993,12 +4020,40 @@ public final class MainActivity extends Activity {
         return roomId != null && roomId.equals(screenshotRoomId);
     }
 
-    private void toggleRoomScreenshots() {
-        if (roomId == null) return;
-        screenshotRoomId = screenshotsAllowed() ? null : roomId;
-        setChatCaptureProtected(true);
-        toast(screenshotsAllowed() ? "Screenshots allowed until you leave this room or app."
-            : "Screenshots blocked in this room.");
+    private void verifyDeveloperCapture(String key) {
+        if (key.isEmpty() || !visible || !roomsVisible || !appUnlocked) return;
+        int screen = viewVersion;
+        int attempt = ++developerCaptureAttempt;
+        developerCaptureProfile = null;
+        String profile = accountKey();
+        requests.execute(() -> {
+            try {
+                boolean allowed = api.request("POST", "developer/capture", json("key", key))
+                    .optBoolean("captureAllowed");
+                main.post(() -> {
+                    if (destroyed || attempt != developerCaptureAttempt || screen != viewVersion
+                        || !visible || !roomsVisible || !profile.equals(accountKey())) return;
+                    if (allowed) {
+                        developerCaptureProfile = profile;
+                        toast("Screenshots enabled for the next room until you leave it or background Husky.");
+                    } else {
+                        toast("Developer capture is unavailable.");
+                    }
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (destroyed || attempt != developerCaptureAttempt || screen != viewVersion
+                        || !visible || !roomsVisible) return;
+                    if (error instanceof HuskyApi.ApiException response) {
+                        if (response.status == 403) toast("Invalid developer key.");
+                        else if (response.status == 429) toast("Too many attempts. Try again in 15 minutes.");
+                        else toast("Developer capture is unavailable.");
+                    } else {
+                        toast("Could not verify the developer key.");
+                    }
+                });
+            }
+        });
     }
 
     private void setChatCaptureProtected(boolean inRoom) {
