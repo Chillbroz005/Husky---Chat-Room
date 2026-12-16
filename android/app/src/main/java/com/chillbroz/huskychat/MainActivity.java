@@ -1174,6 +1174,16 @@ public final class MainActivity extends Activity {
             LinearLayout right = column();
             right.setGravity(Gravity.END);
             right.setPadding(dp(12), 0, 0, 0);
+            boolean joined = room.optBoolean("isJoined");
+            int unread = joined ? RoomState.unread(this, code) : 0;
+            int green = isDarkMode() ? 0xff42df89 : 0xff007c43;
+            if (joined && RoomState.latest(this, code) > 0) {
+                long stamp = RoomState.activity(this, code, room.optLong("lastActivityAt"));
+                if (stamp > 0) {
+                    TextView time = label(roomMessageTime(stamp), 12, unread > 0 ? green : cHomeMuted(), unread > 0);
+                    right.addView(time);
+                }
+            }
             boolean expiring=expiresAt-System.currentTimeMillis()<3600000;
             TextView expiryView=label("Expires in "+formatExpiryShort(expiresAt),12,expiring?cDanger():cHomeMuted());
             expiryView.setContentDescription("Room expires in "+formatExpiryShort(expiresAt));
@@ -1181,7 +1191,23 @@ public final class MainActivity extends Activity {
             TextView codePill = label(code, 11, cAccent(), true);
             codePill.setBackgroundColor(Color.TRANSPARENT);
             codePill.setPadding(0, dp(5), 0, 0);
-            right.addView(codePill);
+            LinearLayout details = row();
+            details.setGravity(Gravity.CENTER_VERTICAL);
+            details.addView(codePill);
+            if (unread > 0) {
+                TextView badge = label(Unread.badge(unread), 12, 0xff042717, true);
+                badge.setGravity(Gravity.CENTER);
+                badge.setBackground(shape(0xff42df89, 16));
+                badge.setMinWidth(dp(22));
+                badge.setMinHeight(dp(22));
+                badge.setPadding(dp(5), 0, dp(5), 0);
+                badge.setContentDescription(unread > 99 ? "Over 99 unread messages"
+                    : unread + (unread == 1 ? " unread message" : " unread messages"));
+                LinearLayout.LayoutParams badgeLayout = new LinearLayout.LayoutParams(-2, -2);
+                badgeLayout.setMarginStart(dp(6));
+                details.addView(badge, badgeLayout);
+            }
+            right.addView(details);
             item.addView(right);
 
             item.setOnClickListener(v -> {
@@ -4685,6 +4711,15 @@ public final class MainActivity extends Activity {
 
     private static String value(EditText field) {
         return field.getText().toString().trim();
+    }
+
+    private String roomMessageTime(long stamp) {
+        java.time.LocalDate day = java.time.Instant.ofEpochMilli(stamp)
+            .atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        if (day.equals(today)) return android.text.format.DateFormat.getTimeFormat(this).format(new Date(stamp));
+        if (day.equals(today.minusDays(1))) return "Yesterday";
+        return DateFormat.getDateInstance(DateFormat.SHORT).format(new Date(stamp));
     }
 
     private static String formatExpiryShort(long expiresAt) {

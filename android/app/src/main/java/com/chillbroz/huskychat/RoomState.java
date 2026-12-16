@@ -21,10 +21,38 @@ final class RoomState {
     static long latest(Context c,String room) { return prefs(c).getLong(key(c,room,"latest"),0); }
     static String body(Context c,String room) { return prefs(c).getString(key(c,room,"body"),""); }
     static long activity(Context c,String room,long fallback) { return Math.max(fallback,prefs(c).getLong(key(c,room,"activity"),0)); }
+    static synchronized int unread(Context c, String room) {
+        SharedPreferences p = prefs(c);
+        long after = Math.max(p.getLong(key(c,room,"opened"),0), p.getLong(key(c,room,"listId"),0));
+        return p.getInt(key(c,room,"unread"),0)
+            + Unread.pending(p.getStringSet(key(c,room,"seen"),Set.of()), after, Long.MAX_VALUE);
+    }
+
+    static synchronized void forget(Context c, String room) {
+        SharedPreferences.Editor edit = prefs(c).edit();
+        for (String field : new String[]{"seen","opened","latest","activity","body","listId","total","unread"})
+            edit.remove(key(c,room,field));
+        edit.apply();
+        cancel(c,room);
+    }
+
     static synchronized void reconcile(Context c,JSONObject room) {
         String id=room.optString("id"); long serverId=room.optLong("lastMessageId");
         SharedPreferences.Editor edit=prefs(c).edit().putBoolean(key(c,id,"locked"),room.optBoolean("hasPassword"));
-        if(room.has("isJoined")&&!room.optBoolean("isJoined")){edit.putString(key(c,id,"body"),"").putLong(key(c,id,"latest"),0).apply();return;}
+        if (room.has("isJoined") && !room.optBoolean("isJoined")) {
+            if (prefs(c).contains(key(c,id,"listId")) || prefs(c).contains(key(c,id,"opened")) ||
+                    prefs(c).contains(key(c,id,"latest"))) forget(c,id);
+            return;
+        }
+        if (room.optBoolean("isJoined") && room.has("messageCount") && room.has("lastMessageId")) {
+            SharedPreferences p = prefs(c);
+            int total = room.optInt("messageCount");
+            int count = Unread.fromList(p.getLong(key(c,id,"opened"),0), p.getLong(key(c,id,"listId"),0),
+                p.getInt(key(c,id,"total"),-1), p.getInt(key(c,id,"unread"),0), serverId, total,
+                p.getStringSet(key(c,id,"seen"),Set.of()));
+            edit.putLong(key(c,id,"listId"),serverId).putInt(key(c,id,"total"),total)
+                .putInt(key(c,id,"unread"),count);
+        }
         if(latest(c,id)<=serverId) {
             edit.putLong(key(c,id,"latest"),serverId);
             JSONObject message=room.optJSONObject("lastMessage");
@@ -45,7 +73,12 @@ final class RoomState {
         return true;
     }
     static synchronized void opened(Context c,String room,long id) {
-        prefs(c).edit().putLong(key(c,room,"opened"),Math.max(id,prefs(c).getLong(key(c,room,"opened"),0))).apply();
+        SharedPreferences p = prefs(c);
+        long read = Math.max(id,p.getLong(key(c,room,"opened"),0));
+        Set<String> pending = new HashSet<>(p.getStringSet(key(c,room,"seen"),Set.of()));
+        pending.removeIf(raw -> Long.parseLong(raw) <= read);
+        p.edit().putLong(key(c,room,"opened"),read).putInt(key(c,room,"unread"),0)
+            .putStringSet(key(c,room,"seen"),pending).apply();
         cancel(c,room);
     }
     static void cancel(Context c,String room) { android.app.NotificationManager manager=c.getSystemService(android.app.NotificationManager.class);if(manager!=null)manager.cancel("room:"+room,1); }

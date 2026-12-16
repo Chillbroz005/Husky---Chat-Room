@@ -7,3 +7,4 @@
 - Round initials appear beside sender names.
 - The update prompt lists every new feature.
 - Android 10 builds receive compatible updates.
+- Joined rooms show unread counts and green message times on this device.
