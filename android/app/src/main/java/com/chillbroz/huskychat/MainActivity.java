@@ -883,7 +883,7 @@ public final class MainActivity extends Activity {
                     case 5 -> checkForUpdates(false);
                     case 6 -> showPolicyMenu();
                     case 7 -> signOut();
-                    case 8 -> showTutorial("settings");
+                    case 8 -> showTutorial("home");
                 }
                 return true;
             });
