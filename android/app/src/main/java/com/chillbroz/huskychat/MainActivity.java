@@ -3713,6 +3713,7 @@ public final class MainActivity extends Activity {
             account.addView(space(12));
             account.addView(waButton("Sign up", true, () -> showAuth(true, null)));
             account.addView(waButton("Sign in", false, () -> showAuth(false, null)));
+            account.addView(waButton("Sign in with Google", false, this::googleSignIn));
         }
     }
 
