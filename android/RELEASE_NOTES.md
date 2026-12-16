@@ -1,0 +1,9 @@
+- Husky now supports Android 10 and 11.
+- Sign in with Google from Account.
+- Select a word to make it bold or italic.
+- Search the web for selected text.
+- Old messages keep the name you used when sending them.
+- Room notices show name changes.
+- Round initials appear beside sender names.
+- The update prompt lists every new feature.
+- Android 10 builds receive compatible updates.

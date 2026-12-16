@@ -61,7 +61,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
-import android.view.WindowInsets;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.ViewCompat;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
@@ -615,6 +616,8 @@ public final class MainActivity extends Activity {
         card.addView(space(8));
         card.addView(waButton("Sign in", false, () -> showAuth(false, this::showAccountOptions)));
         card.addView(space(8));
+        card.addView(waButton("Sign in with Google", false, this::googleSignIn));
+        card.addView(space(8));
         card.addView(label("Sign in to keep your username across devices.", 14, cMuted()));
         root.addView(card);
 
@@ -709,6 +712,49 @@ public final class MainActivity extends Activity {
         card.addView(space(8));
         if (back != null) card.addView(waButton("Back", false, this::navigateBack));
         form.addView(card);
+    }
+
+    private void googleSignIn() {
+        run(() -> api.request("GET", "account/google", null), challenge -> {
+            if (!challenge.optBoolean("enabled")) {
+                toast("Google sign-in is unavailable on this server.");
+                return;
+            }
+            int screen = viewVersion;
+            var option = new com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption.Builder(
+                challenge.optString("clientId")).setNonce(challenge.optString("nonce")).build();
+            var request = new androidx.credentials.GetCredentialRequest.Builder()
+                .addCredentialOption(option).build();
+            androidx.credentials.CredentialManager.create(this).getCredentialAsync(this, request,
+                new CancellationSignal(), getMainExecutor(), new androidx.credentials.CredentialManagerCallback<
+                    androidx.credentials.GetCredentialResponse, androidx.credentials.exceptions.GetCredentialException>() {
+                @Override public void onResult(androidx.credentials.GetCredentialResponse result) {
+                    if (destroyed || screen != viewVersion) return;
+                    try {
+                        String token = com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+                            .createFrom(result.getCredential().getData()).getIdToken();
+                        JSONObject body = json("idToken", token, "issued", challenge.optLong("issued"));
+                        run(() -> api.request("POST", "account/google", body),
+                            data -> {
+                                JSONObject account = data.optJSONObject("account");
+                                if (account == null) toast("The server did not return an account.");
+                                else signedIn(account);
+                            }, MainActivity.this::showErrorToast);
+                    } catch (Exception error) {
+                        toast("Could not read your Google account. Try again.");
+                    }
+                }
+                @Override public void onError(androidx.credentials.exceptions.GetCredentialException error) {
+                    if (destroyed || screen != viewVersion ||
+                        error instanceof androidx.credentials.exceptions.GetCredentialCancellationException) return;
+                    if (error instanceof androidx.credentials.exceptions.NoCredentialException) {
+                        toast("Add a Google account on this device or sign in with a password.");
+                    } else {
+                        toast("Google sign-in failed. Check Google Play services or use your password.");
+                    }
+                }
+            });
+        }, this::showErrorToast);
     }
 
     private void signedIn(JSONObject account) {
@@ -1698,6 +1744,7 @@ public final class MainActivity extends Activity {
             }
         };
         composer.setHint("Message");
+        ChatText.selection(this, composer);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         composer.setMaxLines(4);
         composer.setFilters(new InputFilter[] {new InputFilter.LengthFilter(255)});
@@ -2471,6 +2518,7 @@ public final class MainActivity extends Activity {
                 if (!mine) {
                     String senderLabel = sender + ("admin".equals(message.optString("role")) ? " · ADMIN" : "");
                     senderView = label(senderLabel, 12, cAccent(), true);
+                    ChatText.badge(senderView, sender);
                     bubble.content.addView(senderView);
                 }
 
@@ -2482,7 +2530,9 @@ public final class MainActivity extends Activity {
                     quote.setPadding(dp(8), dp(4), dp(8), dp(4));
                     quote.addView(label(parent.optString("displayName", "Member"), 11, cAccent(), true));
                     String parentText = "gif".equals(parent.optString("kind")) ? "GIF / Sticker" : parent.optString("text", "");
-                    quote.addView(label(parentText, 12, cMuted()));
+                    TextView quoteText = label("", 12, cMuted());
+                    quoteText.setText(ChatText.render(parentText));
+                    quote.addView(quoteText);
                     bubble.content.addView(quote);
                     bubble.content.addView(space(3));
                 }
@@ -2500,11 +2550,13 @@ public final class MainActivity extends Activity {
                     }
                     String caption = message.optString("text", "");
                     if (!caption.isEmpty()) {
-                        bodyView = label(caption, 14, cInk());
+                        bodyView = label("", 14, cInk());
+                        bodyView.setText(ChatText.render(caption));
                         bubble.content.addView(bodyView);
                     }
                 } else {
-                    bodyView = label(message.optString("text"), 15, cInk());
+                    bodyView = label("", 15, cInk());
+                    bodyView.setText(ChatText.render(message.optString("text")));
                     Linkify.addLinks(bodyView, Linkify.WEB_URLS);
                     bodyView.setLinkTextColor(cLink());
                     bodyView.setMovementMethod(LinkMovementMethod.getInstance());
@@ -2753,6 +2805,20 @@ public final class MainActivity extends Activity {
             LinearLayout toolbar = row();
             toolbar.addView(selectionAction("←", "Clear selection", this::clearMessageSelection));
             toolbar.addView(label("1 selected", 15, WHITE), new LinearLayout.LayoutParams(0, -2, 1));
+            if (!message.optString("text").isEmpty()) {
+                toolbar.addView(selectionAction("Select", "Select text", () -> {
+                    clearMessageSelection();
+                    TextView selectable = label("", 16, cInk());
+                    selectable.setText(ChatText.render(message.optString("text")));
+                    selectable.setPadding(dp(20), dp(16), dp(20), dp(16));
+                    selectable.setTextIsSelectable(true);
+                    ChatText.selection(this, selectable);
+                    ScrollView scroll = new ScrollView(this);
+                    scroll.addView(selectable);
+                    roomAwareDialog().setTitle("Select text").setView(scroll)
+                        .setPositiveButton("Done", null).show();
+                }));
+            }
             if (mine && "text".equals(message.optString("kind", "text"))) {
                 toolbar.addView(selectionAction("Edit", "Edit message", () -> {
                     clearMessageSelection();
@@ -2864,7 +2930,7 @@ public final class MainActivity extends Activity {
     private void startReply(JSONObject message) {
         replyToId = message.optLong("id");
         String preview = "gif".equals(message.optString("kind")) ? "GIF / Sticker" : message.optString("text", "");
-        replyBannerText.setText("Replying to " + message.optString("displayName", "Member") + ": " + preview);
+        replyBannerText.setText("Replying to " + message.optString("displayName", "Member") + ": " + ChatText.render(preview));
         replyBanner.setVisibility(View.VISIBLE);
         if (composer != null) {
             composer.requestFocus();
@@ -2914,6 +2980,7 @@ public final class MainActivity extends Activity {
     private void showEditMessageDialog(long msgId, String currentText) {
         EditText input = field("Edit message", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, 255);
         input.setText(currentText);
+        ChatText.selection(this, input);
         LinearLayout box = column();
         box.setPadding(dp(16), dp(8), dp(16), dp(4));
         box.addView(input);
@@ -3044,8 +3111,8 @@ public final class MainActivity extends Activity {
         int margin = dp(8);
         int width = Math.min(dp(288), roomFrame.getWidth() - margin * 2);
         int top = anchorPosition[1] - framePosition[1] + anchor.getHeight();
-        WindowInsets windowInsets = roomFrame.getRootWindowInsets();
-        int bottomInset = windowInsets == null ? 0 : windowInsets.getInsets(WindowInsets.Type.systemBars()).bottom;
+        WindowInsetsCompat windowInsets = ViewCompat.getRootWindowInsets(roomFrame);
+        int bottomInset = windowInsets == null ? 0 : windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
         int maxHeight = Math.min(dp(336), roomFrame.getHeight() - top - bottomInset - margin);
         if (width <= 0 || maxHeight <= 0) return;
         int left = anchorPosition[0] - framePosition[0] + anchor.getWidth() - width;
@@ -3293,7 +3360,9 @@ public final class MainActivity extends Activity {
         bubble.setBackground(shape(cOutgoing(), 14));
         bubble.setPadding(dp(11), dp(7), dp(11), dp(6));
         bubble.setLayoutParams(bubbleLayout(true));
-        bubble.addView(label("gif".equals(message.kind) ? "GIF / Sticker" : message.text, 15, cInk()));
+        TextView pendingBody = label("", 15, cInk());
+        pendingBody.setText("gif".equals(message.kind) ? "GIF / Sticker" : ChatText.render(message.text));
+        bubble.addView(pendingBody);
         LinearLayout footer = row();
         footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         String timestamp = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(message.createdAt));
@@ -4030,7 +4099,7 @@ public final class MainActivity extends Activity {
         }
         box.addView(space(12));
         box.addView(waButton(page == PolicyDocuments.Page.DELETION ? "Email deletion request" : "Email support", true, () -> {
-            String details = page == PolicyDocuments.Page.DELETION && !username.isBlank()
+            String details = page == PolicyDocuments.Page.DELETION && !username.trim().isEmpty()
                 ? "Husky username: @" + username + "\n\nPlease delete my Husky account and associated data."
                 : "";
             openSupportEmail(page.emailSubject, details);
@@ -4073,7 +4142,7 @@ public final class MainActivity extends Activity {
         requests.execute(() -> {
             HttpsURLConnection conn = null;
             try {
-                conn = (HttpsURLConnection) URI.create("https://api.github.com/repos/Chillbroz005/chat_room/releases/latest")
+                conn = (HttpsURLConnection) URI.create("https://api.github.com/repos/Chillbroz005/Husky_Chat_Room/releases?per_page=30")
                     .toURL().openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(8000);
@@ -4091,23 +4160,27 @@ public final class MainActivity extends Activity {
                     int n;
                     while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                 }
-                JSONObject release = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-                String tag = release.optString("tag_name", "");
-                int remoteCode = parseReleaseVersionCode(tag);
-                String apkUrl = "";
-                JSONArray assets = release.optJSONArray("assets");
-                if (assets != null) {
-                    for (int i = 0; i < assets.length(); i++) {
-                        JSONObject a = assets.optJSONObject(i);
-                        if (a == null) continue;
-                        String name = a.optString("name", "").toLowerCase(Locale.ROOT);
-                        if (name.endsWith(".apk")) {
-                            apkUrl = a.optString("browser_download_url", "");
-                            if (name.contains("release")) break;
-                        }
+                JSONArray releases = new JSONArray(new String(out.toByteArray(), StandardCharsets.UTF_8));
+                int remoteCode = 0;
+                String apkUrl = "", versionTag = "", notes = "";
+                for (int i = 0; i < releases.length(); i++) {
+                    JSONObject release = releases.getJSONObject(i);
+                    String candidate = release.optString("tag_name");
+                    int version = parseReleaseVersionCode(candidate);
+                    JSONArray assets = release.optJSONArray("assets");
+                    if (release.optBoolean("draft") || version <= remoteCode || assets == null) continue;
+                    for (int j = 0; j < assets.length(); j++) {
+                        JSONObject asset = assets.getJSONObject(j);
+                        if (!asset.optString("name").endsWith("-android10.apk")) continue;
+                        apkUrl = asset.optString("browser_download_url");
+                        versionTag = candidate;
+                        remoteCode = version;
+                        notes = release.optString("body").trim();
+                        break;
                     }
                 }
-                final String finalUrl = apkUrl.isEmpty() ? release.optString("html_url", "") : apkUrl;
+                final String tag = versionTag, finalUrl = apkUrl;
+                final String highlights = notes.isEmpty() ? "" : "\n\n" + notes;
                 final int finalCode = remoteCode;
                 main.post(() -> {
                     if (destroyed) return;
@@ -4123,9 +4196,9 @@ public final class MainActivity extends Activity {
                         boolean force = daysElapsed >= 7;
                         AlertDialog.Builder b = roomAwareDialog()
                             .setTitle(force ? "Update required (" + tag + ")" : "Update available (" + tag + ")")
-                            .setMessage(force
+                            .setMessage((force
                                 ? "This version of Husky is over 7 days behind. Please update now to continue."
-                                : "A newer version of Husky is ready (current v" + BuildConfig.VERSION_NAME + "). Update within " + Math.max(1, 7 - daysElapsed) + " day(s).")
+                                : "A newer version of Husky is ready (current v" + BuildConfig.VERSION_NAME + "). Update within " + Math.max(1, 7 - daysElapsed) + " day(s).") + highlights)
                             .setCancelable(!force)
                             .setPositiveButton("Update now", (d, w) -> downloadAndInstallApk(finalUrl, force));
                         if (!force) b.setNegativeButton("Later", null);
@@ -4218,7 +4291,7 @@ public final class MainActivity extends Activity {
 
     private static int parseReleaseVersionCode(String tag) {
         if (tag == null) return 0;
-        Matcher m = Pattern.compile("^android-v(\\d+)\\.(\\d+)\\.(\\d+)$").matcher(tag.trim());
+        Matcher m = Pattern.compile("^android10-v(\\d+)\\.(\\d+)\\.(\\d+)$").matcher(tag.trim());
         if (!m.matches()) return 0;
         try {
             int major = Integer.parseInt(m.group(1));
@@ -4342,12 +4415,12 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(cBar());
         getWindow().setNavigationBarColor(cBg());
         topBar.setPadding(dp(padL), dp(padT), dp(padR), dp(padB));
-        outer.setOnApplyWindowInsetsListener((view, insets) -> {
-            var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            var keyboard = insets.getInsets(WindowInsets.Type.ime());
+        ViewCompat.setOnApplyWindowInsetsListener(outer, (view, insets) -> {
+            var bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            var keyboard = insets.getInsets(WindowInsetsCompat.Type.ime());
             topBar.setPadding(dp(padL), dp(padT) + bars.top, dp(padR), dp(padB));
             view.setPadding(bars.left, 0, bars.right, Math.max(bars.bottom, keyboard.bottom));
-            return WindowInsets.CONSUMED;
+            return WindowInsetsCompat.CONSUMED;
         });
     }
 

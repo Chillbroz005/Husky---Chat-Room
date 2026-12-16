@@ -10,7 +10,7 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.VibrationEffect;
-import android.os.VibratorManager;
+import android.os.Vibrator;
 import java.util.Locale;
 
 final class HuskyNotifications {
@@ -96,9 +96,9 @@ final class HuskyNotifications {
         if (filter != NotificationManager.INTERRUPTION_FILTER_ALL
             && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
             && (filter != NotificationManager.INTERRUPTION_FILTER_PRIORITY || !channel.canBypassDnd())) return;
-        VibratorManager vibrators = context.getSystemService(VibratorManager.class);
-        if (vibrators != null) {
-            vibrators.getDefaultVibrator().vibrate(
+        Vibrator vibrator = context.getSystemService(Vibrator.class);
+        if (vibrator != null) {
+            vibrator.vibrate(
                 VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE), notificationAudioAttributes());
         }
     }
