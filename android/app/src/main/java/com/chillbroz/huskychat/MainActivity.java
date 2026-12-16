@@ -3295,7 +3295,7 @@ public final class MainActivity extends Activity {
         form.addView(newPass);
         CheckBox showJoinLeave = new CheckBox(this);
         showJoinLeave.setText("Show join & leave messages");
-        showJoinLeave.setTextColor(cText());
+        showJoinLeave.setTextColor(cInk());
         showJoinLeave.setChecked(room != null && room.optBoolean("showJoinLeave", false));
         form.addView(showJoinLeave);
 
