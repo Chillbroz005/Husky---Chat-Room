@@ -1,0 +1,1 @@
+ALTER TABLE rooms ADD COLUMN show_join_leave INTEGER NOT NULL DEFAULT 0;

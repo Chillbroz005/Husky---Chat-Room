@@ -342,18 +342,18 @@ function renderSettings(){
  const admin=activeMember?.role==='admin';
  const accountOwner=!!accountProfile&&!!activeMember?.isCreator;
  $('settings-area').innerHTML=admin?
- '<section class="settings-section"><h3>General details</h3><p class="settings-help">Update the room information members see.</p><label class="label" for="setting-name">ROOM NAME</label><input class="input" id="setting-name" maxlength="48"><label class="label" for="setting-description">DESCRIPTION</label><textarea class="textarea" id="setting-description" maxlength="180"></textarea><label class="label" for="setting-rules">ROOM RULES</label><textarea class="textarea" id="setting-rules" maxlength="500"></textarea><div class="settings-grid"><div><label class="label" for="setting-expiry">ROOM LIFETIME (MINUTES)</label><input class="input" id="setting-expiry" type="number" min="1" max="43200"><small class="field-hint">Maximum 30 days. The room is deleted when it expires.</small></div><div class="settings-action"><button class="btn full" id="save-settings">Save general settings</button></div></div><div class="note" id="settings-note" aria-live="polite"></div></section>'+
+ '<section class="settings-section"><h3>General details</h3><p class="settings-help">Update the room information members see.</p><label class="label" for="setting-name">ROOM NAME</label><input class="input" id="setting-name" maxlength="48"><label class="label" for="setting-description">DESCRIPTION</label><textarea class="textarea" id="setting-description" maxlength="180"></textarea><label class="label" for="setting-rules">ROOM RULES</label><textarea class="textarea" id="setting-rules" maxlength="500"></textarea><div class="settings-grid"><div><label class="label" for="setting-expiry">ROOM LIFETIME (MINUTES)</label><input class="input" id="setting-expiry" type="number" min="1" max="43200"><small class="field-hint">Maximum 30 days. The room is deleted when it expires.</small></div><div><label class="label" for="setting-join-leave" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:12px"><input type="checkbox" id="setting-join-leave"> SHOW JOIN &amp; LEAVE MESSAGES</label><small class="field-hint">Display a notice in chat when members join or leave.</small></div><div class="settings-action"><button class="btn full" id="save-settings">Save general settings</button></div></div><div class="note" id="settings-note" aria-live="polite"></div></section>'+
  '<section class="settings-section"><h3>Room password</h3><p class="settings-help">Members use this password to join. It does not grant admin permissions.</p><label class="label" for="setting-password">NEW ROOM PASSWORD</label><input class="input" id="setting-password" type="password" autocomplete="new-password" placeholder="Enter a new password; blank removes it"><button class="btn secondary" id="save-password">Update room password</button><div class="note" id="password-note" aria-live="polite"></div></section>'+
  '<section class="settings-section"><h3>Admin access</h3><p class="settings-help">'+(accountOwner?'You are signed in as the room owner. Your account grants admin access automatically; no admin password is needed.':'Use a separate admin credential for guest-created rooms. Never share it with ordinary members.')+'</p><label class="label" for="promote-member">CREATE OR RESET ADMIN CREDENTIAL</label><select class="input" id="promote-member"><option value="">Choose a member</option></select><small class="field-hint">'+(accountOwner?'You can generate an admin credential for another member when needed.':'Choose yourself to reset your admin credential, or select another member to grant admin access.')+'</small><button class="btn secondary" id="promote-button">Generate admin credential</button><div class="note" id="admin-note" aria-live="polite"></div></section>'+
  ((activeMember.isCreator||activeMember.isMaster)?'<section class="settings-section danger-zone"><h3>Danger zone</h3><p class="settings-help">Permanently delete this room and its messages. This cannot be undone.</p><button class="btn danger" id="delete-room">Delete room permanently</button></section>':'')+
  '<section class="settings-section"><h3>Admin activity</h3><div class="activity" id="activity-log">Loading…</div></section>'
  :'<section class="settings-section"><h3>Your room role</h3><p class="settings-help">You are a member. You can chat and view room details, but only admins can change settings or manage members.</p></section>';
  if(!admin)return;
- $('setting-name').value=activeRoom.name;$('setting-description').value=activeRoom.description||'';$('setting-rules').value=activeRoom.rules||'';$('setting-expiry').value=Math.max(1,Math.ceil((new Date(activeRoom.expiresAt)-Date.now())/60000));
+ $('setting-name').value=activeRoom.name;$('setting-description').value=activeRoom.description||'';$('setting-rules').value=activeRoom.rules||'';$('setting-expiry').value=Math.max(1,Math.ceil((new Date(activeRoom.expiresAt)-Date.now())/60000));$('setting-join-leave').checked=!!activeRoom.showJoinLeave;
  $('save-settings').onclick=saveSettings;$('save-password').onclick=savePassword;$('promote-button').onclick=promoteAdmin;if($('delete-room'))$('delete-room').onclick=deleteRoom;
 }
 async function deleteRoom(){if(!confirm('Delete this room and all its messages permanently? This cannot be undone.'))return;deletingRoom=true;const roomId=activeRoom?.id;cleanSubs();try{await api(`rooms/${roomId}`,{method:'DELETE'});localStorage.removeItem(`gather-admin-${roomId}`);roomDrafts.delete(roomId);activeRoom=null;activeMember=null;seenMessageIds=null;history.replaceState({},'',location.pathname);showView('home');await refreshRooms()}catch(e){alert(errorText(e));deletingRoom=false;resumeLive()}finally{deletingRoom=false}}
-async function saveSettings(){const minutes=Number($('setting-expiry').value);if(!Number.isInteger(minutes)||minutes<1||minutes>43200){note('settings-note','Expiry must be 1 to 43,200 minutes.','error');return}try{const r=await api(`rooms/${activeRoom.id}/settings`,{method:'PATCH',body:JSON.stringify({name:$('setting-name').value.trim(),description:$('setting-description').value.trim(),rules:$('setting-rules').value.trim(),expiresMinutes:minutes})});updateRoom(r.room);note('settings-note','Settings saved.','success')}catch(e){note('settings-note',errorText(e),'error')}}
+async function saveSettings(){const minutes=Number($('setting-expiry').value);if(!Number.isInteger(minutes)||minutes<1||minutes>43200){note('settings-note','Expiry must be 1 to 43,200 minutes.','error');return}try{const r=await api(`rooms/${activeRoom.id}/settings`,{method:'PATCH',body:JSON.stringify({name:$('setting-name').value.trim(),description:$('setting-description').value.trim(),rules:$('setting-rules').value.trim(),expiresMinutes:minutes,showJoinLeave:$('setting-join-leave').checked})});updateRoom(r.room);note('settings-note','Settings saved.','success')}catch(e){note('settings-note',errorText(e),'error')}}
 async function savePassword(){try{await api(`rooms/${activeRoom.id}/password`,{method:'PUT',body:JSON.stringify({password:$('setting-password').value})});$('setting-password').value='';note('password-note','Room password updated.','success')}catch(e){note('password-note',errorText(e),'error')}}
 async function promoteAdmin(){const targetId=$('promote-member').value;if(!targetId)return note('admin-note','Choose a member first.','error');if(targetId===visitorId&&accountProfile&&activeMember.isCreator)return note('admin-note','Your signed-in account already has admin access. No password is needed.','success');try{const r=await api('rooms/'+activeRoom.id+'/admins',{method:'POST',body:JSON.stringify({targetId})}),isSelf=targetId===visitorId;if(isSelf)localStorage.setItem('gather-admin-'+activeRoom.id,r.adminKey);showAdminPassword(isSelf?'Your admin credential':'Admin credential for '+r.displayName,r.adminKey,isSelf?'Save this credential somewhere private.':'Share this credential privately with that member.');note('admin-note',isSelf?'Admin credential reset.':'Admin credential created.','success')}catch(e){note('admin-note',errorText(e),'error')}}
 async function changeAdminRole(targetId,promote){try{if(promote){const r=await api(`rooms/${activeRoom.id}/admins`,{method:'POST',body:JSON.stringify({targetId})});showAdminPassword(`Admin password for ${r.displayName}`,r.adminKey,'Share this code privately with the selected member.')}else{if(!confirm('Remove this member\'s admin access?'))return;await api(`rooms/${activeRoom.id}/admins/${encodeURIComponent(targetId)}`,{method:'DELETE'})}syncRoom()}catch(e){alert(errorText(e))}}
@@ -445,7 +445,60 @@ const emojiGroups={'Smileys':['😀','😃','😄','😁','😆','😅','😂','
 start().then(()=>{const id=new URLSearchParams(location.search).get('room');if(activeRoom)return;if(masterCode()){const savedCode=masterCode();openMasterDashboard(savedCode,id||'').catch(()=>{localStorage.removeItem('gather-master-code')});return}});
 
 $('room-password-close').onclick=()=>$('room-password-modal').classList.remove('show');$('room-password-cancel').onclick=()=>$('room-password-modal').classList.remove('show');$('room-password-submit').onclick=submitRoomPassword;$('room-password-entry').onkeydown=e=>{if(e.key==='Enter')submitRoomPassword()};$('room-password-modal').onclick=e=>{if(e.target.id==='room-password-modal')e.currentTarget.classList.remove('show')};$('room-share-close').onclick=()=>$('room-share-modal').classList.remove('show');$('room-share-modal').onclick=e=>{if(e.target.id==='room-share-modal')e.currentTarget.classList.remove('show')};$('share-copy-link').onclick=copyRoomInvite;
-$('copy-admin-password').onclick=copyAdminPassword;$('close-admin-password').onclick=()=>$('admin-password-modal').classList.remove('show');$('admin-password-modal').onclick=e=>{if(e.target.id==='admin-password-modal')e.currentTarget.classList.remove('show')};$('edit-message-close').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-cancel').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-save').onclick=submitEditMessage;$('edit-message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submitEditMessage()}};$('edit-message-modal').onclick=e=>{if(e.target.id==='edit-message-modal')e.currentTarget.classList.remove('show')};document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('admin-password-modal').classList.remove('show');$('account-modal').classList.remove('show');$('edit-message-modal').classList.remove('show');$('room-settings-modal').hidden=true;$('emoji-panel').hidden=true;$('media-panel').hidden=true}});
+$('copy-admin-password').onclick=copyAdminPassword;$('close-admin-password').onclick=()=>$('admin-password-modal').classList.remove('show');$('admin-password-modal').onclick=e=>{if(e.target.id==='admin-password-modal')e.currentTarget.classList.remove('show')};$('edit-message-close').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-cancel').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-save').onclick=submitEditMessage;$('edit-message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submitEditMessage()}};$('edit-message-modal').onclick=e=>{if(e.target.id==='edit-message-modal')e.currentTarget.classList.remove('show')};
+const tutorialSteps=[
+ {title:'Create & Join Rooms',body:'Create a temporary room with an optional member password and self-destruct timer, or join any room using its Room ID or invite link. No account is required.'},
+ {title:'Chat, Media & Mentions',body:'Send text, emojis, GIFs, and stickers, reply to messages, and react. Use <b>@admin</b> to alert room admins or <b>@creator</b> to alert the site creator.'},
+ {title:'Room Settings & Owner Controls',body:'Room owners and admins can update room details, rules, expiry, passwords, and toggle whether join/leave notices appear in chat (off by default).'},
+ {title:'Appearance & Privacy',body:'Switch between Light and Dark themes or Classic, Studio, and Horizon layouts from the top bar. Rooms and messages are deleted automatically when the timer expires.'}
+];
+let tutorialIndex=0,tutorialOrigin='welcome';
+function renderTutorial(){
+ const step=tutorialSteps[tutorialIndex];
+ $('tutorial-title').textContent=step.title;
+ $('tutorial-step-label').textContent=`Step ${tutorialIndex+1} of ${tutorialSteps.length}`;
+ $('tutorial-body').innerHTML=step.body;
+ $('tutorial-prev').disabled=tutorialIndex===0;
+ $('tutorial-next').textContent=tutorialIndex===tutorialSteps.length-1?'Finish':'Next';
+}
+function openTutorial(origin='welcome'){
+ tutorialOrigin=origin;
+ tutorialIndex=0;
+ renderTutorial();
+ $('more-menu').hidden=true;
+ $('more-menu-button').setAttribute('aria-expanded','false');
+ $('tutorial-modal').classList.add('show');
+}
+function closeTutorial(){
+ $('tutorial-modal').classList.remove('show');
+ if(tutorialOrigin==='settings'&&activeRoom){
+  $('room-settings-modal').hidden=false;
+  renderSettings();
+ }else if(tutorialOrigin==='welcome'){
+  showView('home');
+ }
+}
+$('more-menu-button').onclick=e=>{
+ e.stopPropagation();
+ const open=$('more-menu').hidden;
+ $('more-menu').hidden=!open;
+ $('more-menu-button').setAttribute('aria-expanded',String(open));
+};
+document.addEventListener('pointerdown',e=>{
+ const menu=$('more-menu'),btn=$('more-menu-button');
+ if(menu&&!menu.hidden&&!menu.contains(e.target)&&!btn.contains(e.target)){
+  menu.hidden=true;
+  btn.setAttribute('aria-expanded','false');
+ }
+});
+$('menu-tutorial-button').onclick=()=>openTutorial(activeRoom?'settings':'welcome');
+$('welcome-tutorial-button').onclick=()=>openTutorial('welcome');
+$('welcome-google-signin').onclick=()=>openAccountModal();
+$('tutorial-close').onclick=closeTutorial;
+$('tutorial-modal').onclick=e=>{if(e.target.id==='tutorial-modal')closeTutorial()};
+$('tutorial-prev').onclick=()=>{if(tutorialIndex>0){tutorialIndex--;renderTutorial()}};
+$('tutorial-next').onclick=()=>{if(tutorialIndex<tutorialSteps.length-1){tutorialIndex++;renderTutorial()}else{closeTutorial()}};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('admin-password-modal').classList.remove('show');$('account-modal').classList.remove('show');$('edit-message-modal').classList.remove('show');$('tutorial-modal').classList.remove('show');$('more-menu').hidden=true;$('room-settings-modal').hidden=true;$('emoji-panel').hidden=true;$('media-panel').hidden=true}});
 
 $('chat-search').addEventListener('input',e=>setChatSearch(e.target.value));
 $('chat-search').addEventListener('keydown',e=>{

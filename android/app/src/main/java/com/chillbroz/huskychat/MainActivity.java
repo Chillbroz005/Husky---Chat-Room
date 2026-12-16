@@ -872,7 +872,8 @@ public final class MainActivity extends Activity {
             menu.getMenu().add(0, 4, 3, signedInAccount ? "Account" : "Sign in / Sign up");
             menu.getMenu().add(0, 5, 4, "Check for updates");
             menu.getMenu().add(0, 6, 5, "Privacy & safety");
-            if (signedInAccount) menu.getMenu().add(0, 7, 6, "Sign out");
+            menu.getMenu().add(0, 8, 6, "Tutorial");
+            if (signedInAccount) menu.getMenu().add(0, 7, 7, "Sign out");
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1 -> showSettings();
@@ -882,6 +883,7 @@ public final class MainActivity extends Activity {
                     case 5 -> checkForUpdates(false);
                     case 6 -> showPolicyMenu();
                     case 7 -> signOut();
+                    case 8 -> showTutorial("settings");
                 }
                 return true;
             });
@@ -3234,6 +3236,42 @@ public final class MainActivity extends Activity {
         b.show();
     }
 
+    private void showTutorial(String returnTo) {
+        String[] titles = {
+            "Create & Join Rooms",
+            "Chat, Media & Mentions",
+            "Room Settings & Owner Controls",
+            "Appearance & Privacy"
+        };
+        String[] bodies = {
+            "Create a temporary room with an optional member password and self-destruct timer, or join any room using its Room ID or invite link. No account is required.",
+            "Send text, emojis, GIFs, and stickers, reply to messages, and react. Use @admin to alert room admins or @creator to alert the site creator.",
+            "Room owners and admins can update room details, rules, expiry, passwords, and toggle whether join/leave notices appear in chat (off by default).",
+            "Switch between Light and Dark themes in Settings. Rooms and messages are deleted automatically when the timer expires."
+        };
+        showTutorialStep(0, titles, bodies, returnTo);
+    }
+
+    private void showTutorialStep(int index, String[] titles, String[] bodies, String returnTo) {
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+            .setTitle(titles[index] + " (" + (index + 1) + "/" + titles.length + ")")
+            .setMessage(bodies[index]);
+        if (index > 0) {
+            b.setNeutralButton("Back", (d, w) -> showTutorialStep(index - 1, titles, bodies, returnTo));
+        }
+        if (index < titles.length - 1) {
+            b.setPositiveButton("Next", (d, w) -> showTutorialStep(index + 1, titles, bodies, returnTo));
+            b.setNegativeButton("Close", (d, w) -> {
+                if ("settings".equals(returnTo)) showSettings();
+            });
+        } else {
+            b.setPositiveButton("Finish", (d, w) -> {
+                if ("settings".equals(returnTo)) showSettings();
+            });
+        }
+        b.show();
+    }
+
     private void showRoomSettingsScreen() {
         JSONObject room = currentThread != null ? currentThread.optJSONObject("room") : null;
         if (roomId == null || !"admin".equals(myRole)) return;
@@ -3255,6 +3293,11 @@ public final class MainActivity extends Activity {
         form.addView(rules);
         NumberPicker[] expiry = addExpiryWheels(form, minsLeft);
         form.addView(newPass);
+        CheckBox showJoinLeave = new CheckBox(this);
+        showJoinLeave.setText("Show join & leave messages");
+        showJoinLeave.setTextColor(cText());
+        showJoinLeave.setChecked(room != null && room.optBoolean("showJoinLeave", false));
+        form.addView(showJoinLeave);
 
         if (currentThread != null) {
             JSONArray activity = currentThread.optJSONArray("activity");
@@ -3273,7 +3316,7 @@ public final class MainActivity extends Activity {
         form.addView(waButton("Save", true, () -> {
             int mins = expiryMinutes(expiry);
             if (mins < 1) { toast("Choose at least 1 minute."); return; }
-            JSONObject settingsBody = json("name", value(name), "description", value(desc), "rules", value(rules), "expiresMinutes", mins);
+            JSONObject settingsBody = json("name", value(name), "description", value(desc), "rules", value(rules), "expiresMinutes", mins, "showJoinLeave", showJoinLeave.isChecked());
             String pass = newPass.getText().toString();
             if (!pass.isEmpty() && pass.length() < 8) { toast("Password must be at least 8 characters."); return; }
             runSilent(() -> {

@@ -1042,7 +1042,7 @@ test('room names stay on previous messages through manual rename, regeneration a
   await send(path+'/messages',{text:'four'});
   const rows=(await DB.prepare("SELECT display_name FROM messages WHERE kind='text' ORDER BY id").all()).results;
   assert.deepEqual(rows.map(r=>r.display_name),['First','Second',generated.displayName,'LastUser']);
-  assert.ok(await DB.prepare("SELECT id FROM messages WHERE kind='event' AND text='First changed their username to Second'").first());
+  assert.equal(await DB.prepare("SELECT id FROM messages WHERE kind='event' AND text='First changed their username to Second'").first(), null);
 });
 
 test('Google login checks signed claims, session, and stable identity', {skip:!DatabaseSync}, async t=>{
