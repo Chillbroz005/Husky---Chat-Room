@@ -62,9 +62,9 @@ final class PolicyDocuments {
             .replaceFirst("(?s)<p class=\"brand\">.*?</p>\\s*<h1>.*?</h1>", "")
             .replaceFirst("(?s)<p><a href=\"index\\.html\">.*?</a></p>\\s*$", "");
         String effectiveDate = contacts.optString("effectiveDate");
-        if (!contacts.optString("legalOperatorName").isBlank()
-            && !contacts.optString("grievanceOfficer").isBlank()
-            && !contacts.optString("childSafetyContact").isBlank()
+        if (!contacts.optString("legalOperatorName").trim().isEmpty()
+            && !contacts.optString("grievanceOfficer").trim().isEmpty()
+            && !contacts.optString("childSafetyContact").trim().isEmpty()
             && effectiveDate.matches("\\d{4}-\\d{2}-\\d{2}")) {
             content = content.replaceFirst("(?s)<p data-status>.*?</p>", "<p>Effective " + effectiveDate + "</p>");
         }
@@ -79,7 +79,7 @@ final class PolicyDocuments {
     }
 
     private static void appendContact(StringBuilder out, String label, String value) {
-        if (value.isBlank()) return;
+        if (value.trim().isEmpty()) return;
         out.append("<p><b>").append(TextUtils.htmlEncode(label)).append("</b> ")
             .append(TextUtils.htmlEncode(value)).append("</p>");
     }

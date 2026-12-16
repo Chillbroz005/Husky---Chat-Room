@@ -1018,3 +1018,59 @@ test('runtime: multi-room push uses the existing schema and survives anchor expi
  const extra=await DB.prepare("SELECT name FROM sqlite_master WHERE name IN ('room_read_receipts','device_room_push_subscriptions')").all();
  assert.deepEqual(extra.results,[],'no additional migration is needed');
 });
+
+test('room names stay on previous messages through manual rename, regeneration and signup', {skip:!DatabaseSync}, async()=>{
+  const DB=createTestDb(), env={DB,SESSION_SECRET:secret};
+  let cookie='';
+  async function send(path,body,method='POST'){
+    const request=new Request('https://example.test/api/'+path,{method,
+      headers:{Cookie:cookie,'content-type':'application/json'},body:JSON.stringify(body)});
+    const response=await onRequest({request,env});
+    cookie=cookieHeader(response)||cookie;
+    const result=await response.json();
+    assert.ok(response.ok,JSON.stringify(result));
+    return result;
+  }
+  const {room}=await send('rooms',{name:'History',creatorName:'First',expiresMinutes:60});
+  const path='rooms/'+room.id;
+  await send(path+'/messages',{text:'one'});
+  await send(path+'/username',{displayName:'Second'},'PATCH');
+  await send(path+'/messages',{text:'two'});
+  const generated=await send(path+'/username',{generate:true},'PATCH');
+  await send(path+'/messages',{text:'three'});
+  await send('account/signup',{username:'LastUser',email:'last@example.org',password:'test-only-password'});
+  await send(path+'/messages',{text:'four'});
+  const rows=(await DB.prepare("SELECT display_name FROM messages WHERE kind='text' ORDER BY id").all()).results;
+  assert.deepEqual(rows.map(r=>r.display_name),['First','Second',generated.displayName,'LastUser']);
+  assert.ok(await DB.prepare("SELECT id FROM messages WHERE kind='event' AND text='First changed their username to Second'").first());
+});
+
+test('Google login checks signed claims, session, and stable identity', {skip:!DatabaseSync}, async t=>{
+  const DB=createTestDb(), env={DB,SESSION_SECRET:secret,GOOGLE_CLIENT_ID:'test-client'};
+  const url='https://example.test/api/account/google';
+  const challenge=await onRequest({request:new Request(url),env});
+  const {issued,nonce}=await challenge.json(), cookie=cookieHeader(challenge);
+  const algorithm={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
+  const pair=await crypto.subtle.generateKey({...algorithm,modulusLength:2048,publicExponent:new Uint8Array([1,0,1])},true,['sign','verify']);
+  const jwk=await crypto.subtle.exportKey('jwk',pair.publicKey);
+  t.mock.method(globalThis,'fetch',async()=>Response.json({keys:[{...jwk,kid:'test',use:'sig'}]}));
+  async function login(changes={},session=cookie){
+    const iat=Math.floor(Date.now()/1000);
+    const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
+    const claims={iat,exp:iat+600,iss:'https://accounts.google.com',sub:'test-id',email:'a@example.org',
+      email_verified:true,aud:env.GOOGLE_CLIENT_ID,nonce,...changes};
+    const data=encode({alg:'RS256',kid:'test'})+'.'+encode(claims);
+    const sig=await crypto.subtle.sign(algorithm,pair.privateKey,Buffer.from(data));
+    const idToken=data+'.'+Buffer.from(sig).toString('base64url');
+    return onRequest({request:new Request(url,{method:'POST',headers:{Cookie:session,'content-type':'application/json'},
+      body:JSON.stringify({issued,idToken})}),env});
+  }
+  for(const change of [{email_verified:false},{aud:'wrong'},{iss:'wrong'},{nonce:'wrong'},{exp:1}])
+    assert.equal((await login(change)).status,401);
+  assert.equal((await login({},'')).status,401);
+  const first=await login();
+  assert.equal(first.status,200);
+  const username=(await first.json()).account.username;
+  assert.equal((await (await login({email:'changed@example.org'})).json()).account.username,username);
+  assert.equal((await login({sub:'other'})).status,409);
+});

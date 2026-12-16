@@ -48,7 +48,7 @@ final class HuskyPush {
         Set<String> rooms=new HashSet<>(prefs(c).getStringSet("push_rooms",Set.of()));rooms.remove(room);
         Set<String> registered=new HashSet<>(prefs(c).getStringSet("push_registered_rooms",Set.of()));registered.remove(room);
         prefs(c).edit().putStringSet("push_rooms",rooms).putStringSet("push_registered_rooms",registered).apply();
-        RoomState.cancel(c,room);
+        RoomState.forget(c,room);
     }
     static void clear(Context context,HuskyApi api){
         Context app=context.getApplicationContext();String token=prefs(app).getString("push_token","");

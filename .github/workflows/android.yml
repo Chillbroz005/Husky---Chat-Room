@@ -115,7 +115,7 @@ jobs:
         with:
           tag_name: ${{ steps.build.outputs.tag }}
           name: Husky Android (${{ steps.build.outputs.tag }})
-          generate_release_notes: true
+          body_path: android/RELEASE_NOTES.md
           make_latest: true
           files: |
             ${{ steps.build.outputs.apk }}

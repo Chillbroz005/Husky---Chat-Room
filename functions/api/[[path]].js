@@ -1,3 +1,4 @@
+import { verifyGoogleId } from '../../lib/google-id.js';
 import { pickRoomName } from '../../lib/room-names.js';
 import { registerPush, sendRoomPush, queueRoomPush, pushAnchorStatement } from '../../lib/push.js';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','referrer-policy':'no-referrer','permissions-policy':'camera=(), microphone=(), geolocation=()'}});
@@ -188,8 +189,6 @@ async function reserveGeneratedName(db,roomId,visitorId,replace=false){
      .bind(`__retired__:${crypto.randomUUID()}`,roomId,visitorId,roomId,provisional),
     db.prepare(`UPDATE members SET display_name=?,last_seen=? WHERE room_id=? AND visitor_id=? AND ${reserved}`)
      .bind(name,stamp,roomId,visitorId,roomId,provisional),
-    db.prepare(`UPDATE messages SET display_name=? WHERE room_id=? AND sender_id=? AND ${reserved}`)
-     .bind(name,roomId,visitorId,roomId,provisional),
     db.prepare('UPDATE room_usernames SET visitor_id=? WHERE room_id=? AND visitor_id=?')
      .bind(visitorId,roomId,provisional)
    ]);
@@ -322,12 +321,18 @@ async function handleRequest({request,env,context}){
   if(path.length===1&&path[0]==='telegram-status'&&method==='GET')return await handleTelegramStatus(request,env,db);
   if(path.length===1&&path[0]==='telegram-webhook'&&method==='POST')return await handleTelegramWebhook(request,env,db,context);
   if(path.length===1&&path[0]==='account'&&method==='GET'){const account=await currentAccount(db,request);return json({account:account?{username:account.username,avatar:account.avatar}:null})}
-  if(path.length===2&&path[0]==='account'&&['signup','login'].includes(path[1])&&method==='POST'){
+  if(path.length===2&&path[0]==='account'&&path[1]==='google'&&method==='GET'){
+   if(!env.GOOGLE_CLIENT_ID)return json({enabled:false});
+   const issued=now();
+   const nonce=await sessionSignature('google:'+visitor(request)+':'+issued,env.SESSION_SECRET);
+   return json({enabled:true,clientId:env.GOOGLE_CLIENT_ID,issued,nonce});
+  }
+  if(path.length===2&&path[0]==='account'&&['signup','login','google'].includes(path[1])&&method==='POST'){
    const v=visitor(request);if(!v)return fail('Browser identity is missing.');
-   const b=await request.json(),identifier=trim(b.username,254),username=trim(b.username,24),email=trim(b.email,254).toLowerCase(),password=String(b.password||''),action=path[1],stamp=now(),windowStart=stamp-15*60*1000,ip=digest(request.headers.get('CF-Connecting-IP')||'unknown-client'),userKey=digest(identifier.toLowerCase());
+   const b=await request.json(),identifier=trim(b.username,254),username=trim(b.username,24),email=trim(b.email,254).toLowerCase(),password=String(b.password||''),action=path[1],stamp=now(),windowStart=stamp-15*60*1000,ip=digest(request.headers.get('CF-Connecting-IP')||'unknown-client'),userKey=digest(action==='google'?'google:'+v:identifier.toLowerCase());
    const [ipCount,userCount]=await Promise.all([db.prepare('SELECT COUNT(*) n FROM account_auth_attempts WHERE ip_hash=? AND created_at>?').bind(await ip,windowStart).first(),db.prepare('SELECT COUNT(*) n FROM account_auth_attempts WHERE username_key=? AND created_at>?').bind(await userKey,windowStart).first()]);
    if((ipCount?.n||0)>=20||(userCount?.n||0)>=10)return fail('Too many sign-in attempts. Please wait 15 minutes and try again.',429);
-   await db.prepare('INSERT INTO account_auth_attempts(ip_hash,username_key,action,created_at) VALUES(?,?,?,?)').bind(await ip,await userKey,action,stamp).run();
+   await db.prepare('INSERT INTO account_auth_attempts(ip_hash,username_key,action,created_at) VALUES(?,?,?,?)').bind(await ip,await userKey,action==='google'?'login':action,stamp).run();
    if(stamp%10===0)await db.prepare('DELETE FROM account_auth_attempts WHERE created_at<?').bind(stamp-24*60*60*1000).run();
    if(action==='signup'&&!/^[A-Za-z0-9_]{3,24}$/.test(username))return fail('Use 3–24 letters, numbers or underscores for the username.');
    if(action==='signup'&&(!email||email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))return fail('Enter a valid email address.');
@@ -335,7 +340,26 @@ async function handleRequest({request,env,context}){
    if(action==='login'&&!identifier)return fail('Enter your username or email address.');
    if(action==='login'&&!password)return fail('Enter your password.');
    let account;
-   if(action==='signup'){
+   if(action==='google'){
+    if(!env.GOOGLE_CLIENT_ID)return fail('Google sign-in is unavailable.',503);
+    if(!Number.isSafeInteger(b.issued)||stamp<b.issued||stamp-b.issued>600000)return fail('Start Google sign-in again.',401);
+    const nonce=await sessionSignature('google:'+v+':'+b.issued,env.SESSION_SECRET);
+    const identity=await verifyGoogleId(b.idToken,env.GOOGLE_CLIENT_ID,nonce);
+    if(!identity)return fail('Google sign-in could not be verified.',401);
+    account=await db.prepare('SELECT id,username,avatar FROM accounts WHERE google_sub=?').bind(identity.sub).first();
+    if(!account){
+     // Never attach a Google identity to a password account by email alone.
+     const handle='Husky_'+code(10);
+     account={id:crypto.randomUUID(),username:handle,avatar:'🐺'};
+     try{
+      await db.prepare('INSERT INTO accounts(id,username,email,password_salt,password_hash,avatar,created_at,google_sub) VALUES(?,?,?,?,?,?,?,?)')
+       .bind(account.id,handle,identity.email,code(24),'!',account.avatar,stamp,identity.sub).run();
+     }catch(e){
+      if(/unique/i.test(String(e)))return fail('This email is already registered. Sign in with your password.',409);
+      throw e;
+     }
+    }
+   }else if(action==='signup'){
     const salt=code(24),hash=await accountPasswordHash(password,salt),avatar=accountAvatars.includes(b.avatar)?b.avatar:'🐺';
     account={id:crypto.randomUUID(),username,avatar};
     try{await db.prepare('INSERT INTO accounts(id,username,email,password_salt,password_hash,avatar,created_at) VALUES(?,?,?,?,?,?,?)').bind(account.id,username,email,salt,hash,avatar,now()).run()}
@@ -349,7 +373,7 @@ async function handleRequest({request,env,context}){
    const activeRooms=await db.prepare('SELECT room_id FROM members WHERE visitor_id=?').bind(v).all();
    for(const r of (activeRooms.results||[])){
     if(!await isUsernameTaken(db,r.room_id,account.username,v,account.id)){
-     await db.batch([db.prepare('UPDATE members SET display_name=? WHERE room_id=? AND visitor_id=?').bind(account.username,r.room_id,v),db.prepare('UPDATE messages SET display_name=? WHERE room_id=? AND sender_id=?').bind(account.username,r.room_id,v)]);
+     await db.prepare('UPDATE members SET display_name=? WHERE room_id=? AND visitor_id=?').bind(account.username,r.room_id,v).run();
      await reserveRoomUsername(db,r.room_id,v,account.username);
     }
    }
@@ -458,10 +482,14 @@ if(path.length===2&&method==='GET'){
     displayName=trim(b.displayName,24);
     if(displayName.length<2||/[\u0000-\u001f\u007f]/.test(displayName))return fail('Username must be 2–24 characters and cannot contain control characters.');
     if(await isUsernameTaken(db,id,displayName,v,account?.id||null))return fail('That username is already in use in this room. Choose another.',409);
-    await db.batch([db.prepare('UPDATE members SET display_name=?,last_seen=? WHERE room_id=? AND visitor_id=?').bind(displayName,now(),id,v),db.prepare('UPDATE messages SET display_name=? WHERE room_id=? AND sender_id=?').bind(displayName,id,v)]);
+    await db.prepare('UPDATE members SET display_name=?,last_seen=? WHERE room_id=? AND visitor_id=?').bind(displayName,now(),id,v).run();
     await reserveRoomUsername(db,id,v,displayName);
    }
-   await activity(db,id,`${m.display_name} changed their username to ${displayName}`);
+   if(m.display_name!==displayName){
+    const change=`${m.display_name} changed their username to ${displayName}`;
+    await activity(db,id,change);
+    await roomEvent(db,id,change);
+   }
    return json({ok:true,displayName});
   }
   if(path.length===3&&path[2]==='join'&&method==='POST'){

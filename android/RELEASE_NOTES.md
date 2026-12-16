@@ -1,0 +1,8 @@
+- Account now includes Google sign-in where enabled.
+- Select a word to make it bold or italic.
+- Search the web for selected text.
+- Old messages keep the name you used when sending them.
+- Room notices show name changes.
+- Round initials appear beside sender names.
+- The update prompt lists every new feature.
+- Joined rooms show unread counts and green message times on this device.

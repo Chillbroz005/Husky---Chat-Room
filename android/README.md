@@ -39,3 +39,11 @@ Set the repository variable HUSKY_PLAY_INTERNAL_ENABLED to true. Set HUSKY_BACKE
 Sign in or register, create a room, share the invite, and join from a second client. Verify on a physical device that received text cannot be selected, that screenshots and screen sharing omit open chats and their dialogs, and that Android Overview hides the conversation. Then return to Rooms and verify screenshots work there and in Settings and the welcome screen.
 
 Open **Settings → Privacy and safety** to review the bundled policies. Message actions include reporting to Husky Support and blocking on the phone. Verify that public policy links, support intake, and manual deletion fulfilment work before distribution. See the [launch compliance notes](COMPLIANCE.md).
+
+## Standard Android release
+
+The main branch uses standard GitHub releases tagged `android-vX.Y.Z`. Update `android/RELEASE_NOTES.md` before each release with one short sentence per feature. Android 10 and 11 builds are maintained on `android-10-support`.
+
+Apply D1 migration `0014_google_identity.sql` and deploy the matching Pages backend before testing. Configure `GOOGLE_CLIENT_ID` in Pages with the Google **Web** OAuth client ID. Register the web origin, and an Android OAuth client for `com.chillbroz.huskychat` and each test or release signing certificate SHA-1 in the same Google project. No Google client secret belongs in the APK. Existing password accounts continue to use passwords. Google sign-in does not merge accounts by email.
+
+Test Android 12 and a current Android version. Open the keyboard, rotate, select and format text, swipe to reply, long-press and choose Select, then verify notifications and vibration. Send messages before and after renaming, sign in, and verify the previous sender labels on a second device.

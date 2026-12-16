@@ -90,3 +90,34 @@ test('closing a socket before its first open schedules a reconnect', () => {
   c.globalSocket.onclose();
   assert.equal(retries, 1);
 });
+
+test('chat styles preserve literal text and escape markup; initials use first and last words',()=>{
+  const c=setup(['formattedMessage','senderBadge'],{});
+  runInContext(source.split('\n').find(line=>line.startsWith('const esc =')),c);
+  assert.equal(c.formattedMessage('**Hi** *there* ***both***'),'<strong>Hi</strong> <em>there</em> <strong><em>both</em></strong>');
+  assert.equal(c.formattedMessage('**<img>**'),'<strong>&lt;img&gt;</strong>');
+  assert.equal(c.formattedMessage('a * b'),'a * b');
+  assert.match(c.senderBadge('Rahul Kumar'),/>RK<\/span>/);
+  assert.match(c.senderBadge('rahul'),/>RA<\/span>/);
+  assert.match(c.senderBadge('李 雷'),/>李雷<\/span>/);
+});
+
+test('web Google sign-in offers retry when unavailable and renders on recovery', async()=>{
+  const slot={replaceChildren(...items){this.items=items}};
+  const id={initialize(config){this.config=config},renderButton(target){this.target=target}};
+  const c=setup(['openGoogleLogin'],{
+    $:()=>slot,document:{createElement:()=>({setAttribute(){}})},
+    window:{google:{accounts:{id}}},google:{accounts:{id}},
+    api:async()=>{throw new Error('Not found')}
+  });
+  await c.openGoogleLogin();
+  assert.match(slot.items[1].textContent,/unavailable/);
+  c.api=async()=>({enabled:false});
+  await slot.items[0].onclick();
+  assert.match(slot.items[1].textContent,/password/);
+  c.api=async()=>({enabled:true,clientId:'client',issued:123,nonce:'challenge'});
+  await slot.items[0].onclick();
+  assert.equal(id.target,slot);
+  assert.equal(id.config.client_id,'client');
+  assert.equal(slot.items.length,0);
+});

@@ -16,9 +16,10 @@ function note(id,text,type=''){const el=$(id);el.textContent=text;el.className=`
 function applyAppearance(){const theme=localStorage.getItem('hushly-theme')||'light',mobile=window.matchMedia('(max-width: 760px)').matches,savedDesign=mobile?(localStorage.getItem('hushly-mobile-design')||'studio'):localStorage.getItem('hushly-design'),design=(savedDesign==='orbit'?'horizon':['classic','studio','horizon'].includes(savedDesign)?savedDesign:'studio');document.body.classList.toggle('theme-dark',theme==='dark');document.body.classList.toggle('design-studio',design==='studio');document.body.classList.toggle('design-horizon',design==='horizon');$('theme-toggle').textContent=theme==='dark'?'☀ Light':'☾ Dark';$('theme-toggle').setAttribute('aria-label',theme==='dark'?'Switch to light mode':'Switch to dark mode');$('design-select').value=design}
 function renderAccountButton(){const label=$('account-label'),avatar=$('account-avatar');if(!label||!avatar)return;const username=accountProfile?.username||'Guest';avatar.textContent=accountProfile?.avatar||'👤';label.textContent=username;$('account-button').title=accountProfile?`Logged in as ${username}. Click to manage your account.`:'Guest session · Not logged in. Click to log in or create an account.'}
 function setAccountMode(mode){accountMode=mode;$('account-guest').hidden=!!accountProfile;$('account-profile').hidden=!accountProfile;$('account-avatar-field').hidden=mode!=='signup';$('account-email-field').hidden=mode!=='signup';$('account-email').required=mode==='signup';$('account-username-label').textContent=mode==='signup'?'USERNAME':'USERNAME OR EMAIL';$('account-username').placeholder=mode==='signup'?'3–24 letters, numbers or underscores':'Enter username or email address';$('account-username').autocomplete=mode==='signup'?'username':'username';$('account-login-mode').classList.toggle('secondary',mode!=='login');$('account-signup-mode').classList.toggle('secondary',mode!=='signup');$('account-submit').textContent=mode==='signup'?'Create account':'Log in';$('account-password').autocomplete=mode==='signup'?'new-password':'current-password';$('account-note').className='note'}
-function openAccountModal(){if(accountProfile){$('account-profile-name').textContent='Logged in as '+accountProfile.username;$('account-avatar-select-profile').value=accountProfile.avatar||'🐺';$('account-profile-note').className='note';$('account-guest').hidden=true;$('account-profile').hidden=false}else{setAccountMode(accountMode);$('account-guest').hidden=false;$('account-profile').hidden=true}$('account-modal').classList.add('show');if(!accountProfile)$('account-username').focus()}
+function openAccountModal(){if(accountProfile){$('account-profile-name').textContent='Logged in as '+accountProfile.username;$('account-avatar-select-profile').value=accountProfile.avatar||'🐺';$('account-profile-note').className='note';$('account-guest').hidden=true;$('account-profile').hidden=false}else{setAccountMode(accountMode);$('account-guest').hidden=false;openGoogleLogin();$('account-profile').hidden=true}$('account-modal').classList.add('show');if(!accountProfile)$('account-username').focus()}
 async function refreshAccount(){try{const r=await api('account');accountProfile=r.account||null;if(accountProfile){$('creator-name').value=accountProfile.username;$('creator-name').readOnly=true;$('join-display-name').value=accountProfile.username;$('join-display-name').readOnly=true}else{$('creator-name').readOnly=false;$('join-display-name').readOnly=false}renderAccountButton();await refreshRooms()}catch(e){accountProfile=null;renderAccountButton();renderRooms()}}
-async function submitAccount(){const username=$('account-username').value.trim(),email=$('account-email').value.trim().toLowerCase(),password=$('account-password').value,signup=accountMode==='signup';if(signup&&!/^[A-Za-z0-9_]{3,24}$/.test(username)){note('account-note','Use 3–24 letters, numbers or underscores for the username.','error');return}if(signup&&(!email||!$('account-email').checkValidity())){note('account-note','Enter a valid email address.','error');return}if(!username){note('account-note',signup?'Choose a username.':'Enter your username or email address.','error');return}if(password.length<(signup?8:1)){note('account-note',signup?'Password must be at least 8 characters.':'Enter your password.','error');return}const payload={username,password};if(signup){payload.email=email;payload.avatar=$('account-avatar-select').value}try{$('account-submit').disabled=true;const r=await api('account/'+(signup?'signup':'login'),{method:'POST',body:JSON.stringify(payload)});accountProfile=r.account;$('creator-name').value=accountProfile.username;$('creator-name').readOnly=true;$('join-display-name').value=accountProfile.username;$('join-display-name').readOnly=true;renderAccountButton();$('account-modal').classList.remove('show');$('account-password').value='';await refreshRooms();if(activeRoom)await syncRoom()}catch(e){note('account-note',errorText(e),'error')}finally{$('account-submit').disabled=false}}
+async function finishSignIn(r){accountProfile=r.account;$('creator-name').value=accountProfile.username;$('creator-name').readOnly=true;$('join-display-name').value=accountProfile.username;$('join-display-name').readOnly=true;renderAccountButton();$('account-modal').classList.remove('show');$('account-password').value='';await refreshRooms();if(activeRoom)await syncRoom()}
+async function submitAccount(){const username=$('account-username').value.trim(),email=$('account-email').value.trim().toLowerCase(),password=$('account-password').value,signup=accountMode==='signup';if(signup&&!/^[A-Za-z0-9_]{3,24}$/.test(username)){note('account-note','Use 3–24 letters, numbers or underscores for the username.','error');return}if(signup&&(!email||!$('account-email').checkValidity())){note('account-note','Enter a valid email address.','error');return}if(!username){note('account-note',signup?'Choose a username.':'Enter your username or email address.','error');return}if(password.length<(signup?8:1)){note('account-note',signup?'Password must be at least 8 characters.':'Enter your password.','error');return}const payload={username,password};if(signup){payload.email=email;payload.avatar=$('account-avatar-select').value}try{$('account-submit').disabled=true;const r=await api('account/'+(signup?'signup':'login'),{method:'POST',body:JSON.stringify(payload)});await finishSignIn(r)}catch(e){note('account-note',errorText(e),'error')}finally{$('account-submit').disabled=false}}
 async function saveAccountProfile(){try{const r=await api('account/profile',{method:'POST',body:JSON.stringify({avatar:$('account-avatar-select-profile').value})});accountProfile=r.account;renderAccountButton();note('account-profile-note','Profile icon updated.')}catch(e){note('account-profile-note',errorText(e),'error')}}
 function clearPasswordFields(){['new-password','join-room-password','room-password-entry','account-password'].forEach(id=>{const el=$(id);if(el)el.value=''})}
 async function logoutAccount(){try{await api('account/logout',{method:'POST',body:'{}'});accountProfile=null;$('creator-name').readOnly=false;$('join-display-name').readOnly=false;$('creator-name').value='';$('join-display-name').value='';clearPasswordFields();roomDrafts.clear();$('message-input').value='';updateCount();renderAccountButton();$('account-modal').classList.remove('show');await refreshRooms();if(activeRoom)await syncRoom()}catch(e){note('account-profile-note',errorText(e),'error')}}
@@ -220,7 +221,7 @@ function updateAlertButton(){const button=$('alerts-toggle');if(!button)return;c
 function prepareNotificationAudio(){const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass)return;try{notificationAudio??=new AudioContextClass();if(notificationAudio.state==='suspended')notificationAudio.resume()}catch{}}
 function playNotificationSound(){if(!alertsEnabled)return;prepareNotificationAudio();if(!notificationAudio)return;try{const oscillator=notificationAudio.createOscillator(),gain=notificationAudio.createGain(),start=notificationAudio.currentTime;oscillator.type='sine';oscillator.frequency.setValueAtTime(740,start);oscillator.frequency.setValueAtTime(590,start+.09);gain.gain.setValueAtTime(.0001,start);gain.gain.exponentialRampToValueAtTime(.12,start+.02);gain.gain.exponentialRampToValueAtTime(.0001,start+.2);oscillator.connect(gain);gain.connect(notificationAudio.destination);oscillator.start(start);oscillator.stop(start+.21)}catch{}}
 function notifyNewMessages(messages){const visible=messages.filter(m=>m.kind!=='event');if(seenMessageIds===null){seenMessageIds=new Set(visible.map(m=>String(m.id)));return}const incoming=visible.filter(m=>m.senderId!==visitorId&&!seenMessageIds.has(String(m.id)));seenMessageIds=new Set(visible.map(m=>String(m.id)));if(!incoming.length||!alertsEnabled)return;playNotificationSound();if(document.hidden&&'Notification'in window&&Notification.permission==='granted'){const notice=new Notification(`New message in ${activeRoom?.name||'your room'}`,{body:'Open Husky to read the latest message.',icon:'./favicon.svg',tag:`hushly-${activeRoom?.id||'room'}`});notice.onclick=()=>{window.focus();notice.close()}}}
-function renderChat(messages){roomMessages=messages;notifyNewMessages(messages);const box=$('messages'),latestId=messages.length?String(messages[messages.length-1].id):'',newMessage=latestId!==box.dataset.latestMessageId;box.dataset.latestMessageId=latestId;const renderSig=JSON.stringify({role:activeMember?.role,list:messages.map(m=>[m.id,m.displayName,m.text,m.editedAt,m.reactions,m.role,m.isMine])});if(box.dataset.renderSig===renderSig)return;box.dataset.renderSig=renderSig;box.innerHTML=messages.map(m=>{if(m.kind==='event')return `<div class="event">${esc(m.text)}</div>`;const parent=m.replyToId?messages.find(x=>String(x.id)===String(m.replyToId)):null,safeText=esc(m.text).replace(/(^|\s)(@creator|@admin|@all)(?![\p{L}\p{N}_])/giu,'$1<span class="mention-tag">$2</span>'),body=m.kind==='gif'?`<img src="${esc(m.gifUrl)}" alt="Shared GIF or sticker" loading="lazy">${m.text?`<div>${esc(m.text)}</div>`:''}`:safeText,time=esc(new Date(m.createdAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false})),mine=m.isMine??(m.senderId===visitorId),classes=['message',mine?'mine':'',m.kind==='gif'?'has-media':'',activeMember.role==='admin'?'admin-view':''].filter(Boolean).join(' ');return `<article class="${classes}"><div class="bubble"><div class="msg-name">${esc(m.displayName)}${m.role==='admin'?' · ADMIN':''}</div>${parent?`<div class="reply-preview">↪ ${esc(parent.displayName)}: ${esc(parent.text).slice(0,100)}</div>`:''}<div class="bubble-content" data-click-reply="${esc(m.id)}" title="Click message to reply">${body}</div><div class="msg-time">${time}${m.editedAt?' · edited':''} <details class="message-actions" style="display:inline-block;position:relative;margin-left:4px"><summary aria-label="Message actions" title="Message actions" style="display:inline-block;cursor:pointer;list-style:none;padding:0 4px;border-radius:5px">⋯</summary><div class="message-action-menu" style="position:absolute;right:0;bottom:100%;z-index:20;min-width:170px;max-width:230px;padding:7px;background:var(--bg);border:1px solid var(--line);border-radius:9px;box-shadow:0 5px 18px #0002;display:flex;flex-wrap:wrap;gap:4px"><button class="tool" data-reply="${esc(m.id)}">Reply</button>${mine?`<button class="tool" data-edit="${esc(m.id)}">Edit</button><button class="tool" data-delete="${esc(m.id)}">Delete</button>`:activeMember.role==='admin'?`<button class="tool" data-delete="${esc(m.id)}">Delete</button>`:''}</div></details></div></div><div class="message-reactions" data-message-reactions="${esc(m.id)}"><div class="reaction-picker">${['👍','❤️','😂','😮','😢','🎉'].map(e=>`<button class="tool reaction-option" data-react="${esc(m.id)}" data-emoji="${e}" aria-label="React ${e}" title="React ${e}">${e}</button>`).join('')}</div><div class="reaction-counts">${(m.reactions||[]).filter(r=>r.count>0).map(r=>`<button class="tool reaction-count" data-react="${esc(m.id)}" data-emoji="${esc(r.emoji)}" aria-label="${esc(r.emoji)} ${r.count} reactions">${esc(r.emoji)} ${r.count}</button>`).join('')}</div></div></article>`}).join('');if(newMessage&&!chatSearch)box.scrollTop=box.scrollHeight;refreshChatSearch();document.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>deleteMessage(b.dataset.delete));document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>editMessage(b.dataset.edit,messages));document.querySelectorAll('[data-reply]').forEach(b=>b.onclick=()=>setReply(b.dataset.reply,messages));document.querySelectorAll('[data-click-reply]').forEach(el=>el.onclick=e=>{if(e.target.closest('a,button'))return;el.closest('.message')?.classList.add('reaction-open');setReply(el.dataset.clickReply,messages)});document.querySelectorAll('[data-react]').forEach(b=>b.onclick=()=>reactToMessage(b.dataset.react,b.dataset.emoji))}
+function renderChat(messages){roomMessages=messages;notifyNewMessages(messages);const box=$('messages'),latestId=messages.length?String(messages[messages.length-1].id):'',newMessage=latestId!==box.dataset.latestMessageId;box.dataset.latestMessageId=latestId;const renderSig=JSON.stringify({role:activeMember?.role,list:messages.map(m=>[m.id,m.displayName,m.text,m.editedAt,m.reactions,m.role,m.isMine])});if(box.dataset.renderSig===renderSig)return;box.dataset.renderSig=renderSig;box.innerHTML=messages.map(m=>{if(m.kind==='event')return `<div class="event">${esc(m.text)}</div>`;const parent=m.replyToId?messages.find(x=>String(x.id)===String(m.replyToId)):null,safeText=formattedMessage(m.text).replace(/(^|\s)(@creator|@admin|@all)(?![\p{L}\p{N}_])/giu,'$1<span class="mention-tag">$2</span>'),body=m.kind==='gif'?`<img src="${esc(m.gifUrl)}" alt="Shared GIF or sticker" loading="lazy">${m.text?`<div>${formattedMessage(m.text)}</div>`:''}`:safeText,time=esc(new Date(m.createdAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false})),mine=m.isMine??(m.senderId===visitorId),classes=['message',mine?'mine':'',m.kind==='gif'?'has-media':'',activeMember.role==='admin'?'admin-view':''].filter(Boolean).join(' ');return `<article class="${classes}"><div class="bubble"><div class="msg-name">${senderBadge(m.displayName)}${esc(m.displayName)}${m.role==='admin'?' · ADMIN':''}</div>${parent?`<div class="reply-preview">↪ ${esc(parent.displayName)}: ${formattedMessage(String(parent.text||"").slice(0,100))}</div>`:''}<div class="bubble-content" data-click-reply="${esc(m.id)}" title="Click message to reply">${body}</div><div class="msg-time">${time}${m.editedAt?' · edited':''} <details class="message-actions" style="display:inline-block;position:relative;margin-left:4px"><summary aria-label="Message actions" title="Message actions" style="display:inline-block;cursor:pointer;list-style:none;padding:0 4px;border-radius:5px">⋯</summary><div class="message-action-menu" style="position:absolute;right:0;bottom:100%;z-index:20;min-width:170px;max-width:230px;padding:7px;background:var(--bg);border:1px solid var(--line);border-radius:9px;box-shadow:0 5px 18px #0002;display:flex;flex-wrap:wrap;gap:4px"><button class="tool" data-reply="${esc(m.id)}">Reply</button>${mine?`<button class="tool" data-edit="${esc(m.id)}">Edit</button><button class="tool" data-delete="${esc(m.id)}">Delete</button>`:activeMember.role==='admin'?`<button class="tool" data-delete="${esc(m.id)}">Delete</button>`:''}</div></details></div></div><div class="message-reactions" data-message-reactions="${esc(m.id)}"><div class="reaction-picker">${['👍','❤️','😂','😮','😢','🎉'].map(e=>`<button class="tool reaction-option" data-react="${esc(m.id)}" data-emoji="${e}" aria-label="React ${e}" title="React ${e}">${e}</button>`).join('')}</div><div class="reaction-counts">${(m.reactions||[]).filter(r=>r.count>0).map(r=>`<button class="tool reaction-count" data-react="${esc(m.id)}" data-emoji="${esc(r.emoji)}" aria-label="${esc(r.emoji)} ${r.count} reactions">${esc(r.emoji)} ${r.count}</button>`).join('')}</div></div></article>`}).join('');if(newMessage&&!chatSearch)box.scrollTop=box.scrollHeight;refreshChatSearch();document.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>deleteMessage(b.dataset.delete));document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>editMessage(b.dataset.edit,messages));document.querySelectorAll('[data-reply]').forEach(b=>b.onclick=()=>setReply(b.dataset.reply,messages));document.querySelectorAll('[data-click-reply]').forEach(el=>el.onclick=e=>{if(e.target.closest('a,button')||!window.getSelection()?.isCollapsed)return;el.closest('.message')?.classList.add('reaction-open');setReply(el.dataset.clickReply,messages)});document.querySelectorAll('[data-react]').forEach(b=>b.onclick=()=>reactToMessage(b.dataset.react,b.dataset.emoji))}
 function refreshChatSearch(scrollToMatch=false) {
   const box=$('messages');
   $('chat-search-results').hidden=!chatSearch;
@@ -551,3 +552,88 @@ $('message-input').addEventListener('input',()=>{
   if(typing)typingClearTimer=setTimeout(()=>{if(typingState){typingState=false;updateTyping(false)}},5000);
   showMentionSuggestions();
 });
+
+async function openGoogleLogin(){
+  const slot=$('google-button');
+  slot.replaceChildren();
+  try{
+    const {enabled,clientId,issued,nonce}=await api('account/google');
+    if(!enabled || !clientId || !nonce || !issued) throw new Error('Google sign-in unavailable');
+    if(!window.google?.accounts?.id)await new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='https://accounts.google.com/gsi/client';
+      script.onload=resolve;
+      script.onerror=()=>reject(new Error('Could not load Google sign-in.'));
+      document.head.append(script);
+    });
+    google.accounts.id.initialize({client_id:clientId,nonce,auto_select:false,callback:async response=>{
+      try{
+        if(!$('account-modal').classList.contains('show')||accountProfile)return;
+        const result=await api('account/google',{method:'POST',body:JSON.stringify({idToken:response.credential,issued})});
+        await finishSignIn(result);
+      }catch(error){note('account-note',errorText(error),'error')}
+    }});
+    slot.replaceChildren();
+    google.accounts.id.renderButton(slot,{type:'standard',size:'large'});
+  }catch{
+    const retry=document.createElement('button');
+    retry.type='button';
+    retry.className='btn secondary';
+    retry.textContent='Retry Google sign-in';
+    retry.onclick=openGoogleLogin;
+    const message=document.createElement('p');
+    message.className='field-hint';
+    message.setAttribute('role','status');
+    message.textContent='Google sign-in is temporarily unavailable. You can still use your password.';
+    slot.replaceChildren(retry,message);
+  }
+}
+
+
+function formattedMessage(text){
+  return esc(text).replace(/(?<!\*)(\*{1,3})([^*]+?)\1(?!\*)/g,(_,marker,content)=>{
+    if(marker.length===3)return '<strong><em>'+content+'</em></strong>';
+    return marker.length===2?'<strong>'+content+'</strong>':'<em>'+content+'</em>';
+  });
+}
+function senderBadge(name){
+  const words=String(name).toUpperCase().match(/[\p{L}\p{N}]+/gu)||['?'];
+  const initials=words.length>1?[...words[0]][0]+[...words.at(-1)][0]:[...words[0]].slice(0,2).join('');
+  let hue=0;
+  for(const c of String(name))hue=(hue*31+c.codePointAt(0))%360;
+  return `<span aria-hidden="true" class="sender-badge" style="background:hsl(${hue},52%,32%)">${esc(initials)}</span>`;
+}
+
+const formatBar=$('format-bar'),draftBox=$('message-input');
+function updateFormatBar(){
+  const draft=document.activeElement===draftBox && draftBox.selectionEnd>draftBox.selectionStart;
+  const selection=window.getSelection();
+  const message=!draft&&selection&&!selection.isCollapsed&&$('messages').contains(selection.anchorNode)
+    &&$('messages').contains(selection.focusNode);
+  formatBar.hidden=!draft&&!message;
+  if(formatBar.hidden)return;
+  for(const button of formatBar.querySelectorAll('[data-marker]'))button.hidden=!draft;
+  const rect=draft?draftBox.getBoundingClientRect():selection.getRangeAt(0).getBoundingClientRect();
+  formatBar.style.top=Math.max(4,rect.top-formatBar.offsetHeight-6)+'px';
+  formatBar.style.left=Math.max(4,Math.min(rect.left,innerWidth-formatBar.offsetWidth-4))+'px';
+}
+document.addEventListener('selectionchange',updateFormatBar);
+draftBox.addEventListener('select',updateFormatBar);
+draftBox.addEventListener('blur',()=>{formatBar.hidden=true});
+formatBar.onpointerdown=e=>e.preventDefault();
+window.addEventListener('resize',updateFormatBar);
+document.addEventListener('scroll',()=>{formatBar.hidden=true},true);
+formatBar.onclick=e=>{
+  if(!e.target.closest('button'))return;
+  const marker=e.target.dataset.marker;
+  const {selectionStart:start,selectionEnd:end}=draftBox;
+  const selected=document.activeElement===draftBox?draftBox.value.slice(start,end):String(window.getSelection());
+  if(!selected)return;
+  if(!marker)window.open('https://www.google.com/search?q='+encodeURIComponent(selected),'_blank','noopener,noreferrer');
+  else if(draftBox.value.length+marker.length*2>255)alert('Formatting would exceed 255 characters.');
+  else{
+    draftBox.setRangeText(marker+selected+marker,start,end,'end');
+    draftBox.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  formatBar.hidden=true;
+};
