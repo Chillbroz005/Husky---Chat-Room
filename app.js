@@ -16,7 +16,7 @@ function note(id,text,type=''){const el=$(id);el.textContent=text;el.className=`
 function applyAppearance(){const theme=localStorage.getItem('hushly-theme')||'light',mobile=window.matchMedia('(max-width: 760px)').matches,savedDesign=mobile?(localStorage.getItem('hushly-mobile-design')||'studio'):localStorage.getItem('hushly-design'),design=(savedDesign==='orbit'?'horizon':['classic','studio','horizon'].includes(savedDesign)?savedDesign:'studio');document.body.classList.toggle('theme-dark',theme==='dark');document.body.classList.toggle('design-studio',design==='studio');document.body.classList.toggle('design-horizon',design==='horizon');$('theme-toggle').textContent=theme==='dark'?'☀ Light':'☾ Dark';$('theme-toggle').setAttribute('aria-label',theme==='dark'?'Switch to light mode':'Switch to dark mode');$('design-select').value=design}
 function renderAccountButton(){const label=$('account-label'),avatar=$('account-avatar');if(!label||!avatar)return;const username=accountProfile?.username||'Guest';avatar.textContent=accountProfile?.avatar||'👤';label.textContent=username;$('account-button').title=accountProfile?`Logged in as ${username}. Click to manage your account.`:'Guest session · Not logged in. Click to log in or create an account.'}
 function setAccountMode(mode){accountMode=mode;$('account-guest').hidden=!!accountProfile;$('account-profile').hidden=!accountProfile;$('account-avatar-field').hidden=mode!=='signup';$('account-email-field').hidden=mode!=='signup';$('account-email').required=mode==='signup';$('account-username-label').textContent=mode==='signup'?'USERNAME':'USERNAME OR EMAIL';$('account-username').placeholder=mode==='signup'?'3–24 letters, numbers or underscores':'Enter username or email address';$('account-username').autocomplete=mode==='signup'?'username':'username';$('account-login-mode').classList.toggle('secondary',mode!=='login');$('account-signup-mode').classList.toggle('secondary',mode!=='signup');$('account-submit').textContent=mode==='signup'?'Create account':'Log in';$('account-password').autocomplete=mode==='signup'?'new-password':'current-password';$('account-note').className='note'}
-function openAccountModal(){if(accountProfile){$('account-profile-name').textContent='Logged in as '+accountProfile.username;$('account-avatar-select-profile').value=accountProfile.avatar||'🐺';$('account-profile-note').className='note';$('account-guest').hidden=true;$('account-profile').hidden=false}else{setAccountMode(accountMode);$('account-guest').hidden=false;openGoogleLogin();$('account-profile').hidden=true}$('account-modal').classList.add('show');if(!accountProfile)$('account-username').focus()}
+function openAccountModal(){if(accountProfile){$('account-profile-name').textContent='Logged in as '+accountProfile.username;$('account-avatar-select-profile').value=accountProfile.avatar||'🐺';$('account-profile-note').className='note';$('account-guest').hidden=true;$('account-profile').hidden=false}else{setAccountMode(accountMode);$('account-guest').hidden=false;$('account-profile').hidden=true}$('account-modal').classList.add('show');if(!accountProfile)$('account-username').focus()}
 async function refreshAccount(){try{const r=await api('account');accountProfile=r.account||null;if(accountProfile){$('creator-name').value=accountProfile.username;$('creator-name').readOnly=true;$('join-display-name').value=accountProfile.username;$('join-display-name').readOnly=true}else{$('creator-name').readOnly=false;$('join-display-name').readOnly=false}renderAccountButton();await refreshRooms()}catch(e){accountProfile=null;renderAccountButton();renderRooms()}}
 async function finishSignIn(r){accountProfile=r.account;$('creator-name').value=accountProfile.username;$('creator-name').readOnly=true;$('join-display-name').value=accountProfile.username;$('join-display-name').readOnly=true;renderAccountButton();$('account-modal').classList.remove('show');$('account-password').value='';await refreshRooms();if(activeRoom)await syncRoom()}
 async function submitAccount(){const username=$('account-username').value.trim(),email=$('account-email').value.trim().toLowerCase(),password=$('account-password').value,signup=accountMode==='signup';if(signup&&!/^[A-Za-z0-9_]{3,24}$/.test(username)){note('account-note','Use 3–24 letters, numbers or underscores for the username.','error');return}if(signup&&(!email||!$('account-email').checkValidity())){note('account-note','Enter a valid email address.','error');return}if(!username){note('account-note',signup?'Choose a username.':'Enter your username or email address.','error');return}if(password.length<(signup?8:1)){note('account-note',signup?'Password must be at least 8 characters.':'Enter your password.','error');return}const payload={username,password};if(signup){payload.email=email;payload.avatar=$('account-avatar-select').value}try{$('account-submit').disabled=true;const r=await api('account/'+(signup?'signup':'login'),{method:'POST',body:JSON.stringify(payload)});await finishSignIn(r)}catch(e){note('account-note',errorText(e),'error')}finally{$('account-submit').disabled=false}}
@@ -552,35 +552,6 @@ $('message-input').addEventListener('input',()=>{
   if(typing)typingClearTimer=setTimeout(()=>{if(typingState){typingState=false;updateTyping(false)}},5000);
   showMentionSuggestions();
 });
-
-async function openGoogleLogin(){
-  const slot=$('google-button');
-  slot.replaceChildren();
-  try{
-    const {enabled,clientId,issued,nonce}=await api('account/google');
-    if(!enabled)return;
-    if(!window.google?.accounts?.id)await new Promise((resolve,reject)=>{
-      const script=document.createElement('script');
-      script.src='https://accounts.google.com/gsi/client';
-      script.onload=resolve;
-      script.onerror=()=>reject(new Error('Could not load Google sign-in.'));
-      document.head.append(script);
-    });
-    google.accounts.id.initialize({client_id:clientId,nonce,auto_select:false,callback:async response=>{
-      try{
-        if(!$('account-modal').classList.contains('show')||accountProfile)return;
-        const result=await api('account/google',{method:'POST',body:JSON.stringify({idToken:response.credential,issued})});
-        await finishSignIn(result);
-      }catch(error){note('account-note',errorText(error),'error')}
-    }});
-    slot.replaceChildren();
-    google.accounts.id.renderButton(slot,{type:'standard',size:'large'});
-  }catch(error){
-    // Existing Husky servers can still offer password login before OAuth is deployed.
-    if(window.google?.accounts?.id)note('account-note',errorText(error),'error');
-  }
-}
-
 
 function formattedMessage(text){
   return esc(text).replace(/(?<!\*)(\*{1,3})([^*]+?)\1(?!\*)/g,(_,marker,content)=>{
