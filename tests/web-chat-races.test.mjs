@@ -101,3 +101,23 @@ test('chat styles preserve literal text and escape markup; initials use first an
   assert.match(c.senderBadge('rahul'),/>RA<\/span>/);
   assert.match(c.senderBadge('李 雷'),/>李雷<\/span>/);
 });
+
+test('web Google sign-in offers retry when unavailable and renders on recovery', async()=>{
+  const slot={replaceChildren(...items){this.items=items}};
+  const id={initialize(config){this.config=config},renderButton(target){this.target=target}};
+  const c=setup(['openGoogleLogin'],{
+    $:()=>slot,document:{createElement:()=>({setAttribute(){}})},
+    window:{google:{accounts:{id}}},google:{accounts:{id}},
+    api:async()=>{throw new Error('Not found')}
+  });
+  await c.openGoogleLogin();
+  assert.match(slot.items[1].textContent,/unavailable/);
+  c.api=async()=>({enabled:false});
+  await slot.items[0].onclick();
+  assert.match(slot.items[1].textContent,/password/);
+  c.api=async()=>({enabled:true,clientId:'client',issued:123,nonce:'challenge'});
+  await slot.items[0].onclick();
+  assert.equal(id.target,slot);
+  assert.equal(id.config.client_id,'client');
+  assert.equal(slot.items.length,0);
+});

@@ -1,5 +1,5 @@
 - Husky now supports Android 10 and 11.
-- Sign in with Google from Account on Android.
+- Sign in with Google from Account.
 - Select a word to make it bold or italic.
 - Search the web for selected text.
 - Old messages keep the name you used when sending them.
