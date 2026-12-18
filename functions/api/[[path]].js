@@ -10,7 +10,7 @@ function visitor(req){return (req.headers.get('X-Visitor-Id')||'').slice(0,80)}
 async function digest(s){const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return [...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,'0')).join('')}
 async function passwordHash(password,salt){const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:10000,hash:'SHA-256'},material,256);return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join('')}
 async function accountPasswordHash(password,salt){const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:100000,hash:'SHA-256'},material,256);return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,'0')).join('')}
-function safeRoom(r,count=0){return {id:r.id,name:r.name,creatorName:r.creator_name,createdAt:r.created_at,expiresAt:r.expires_at,description:r.description||'',rules:r.rules||'',hasPassword:!!r.password_hash,memberCount:count,showJoinNotices:!!r.show_join_notices,showLeaveNotices:!!r.show_leave_notices}}
+function safeRoom(r,count=0){return {id:r.id,name:r.name,creatorName:r.creator_name,createdAt:r.created_at,expiresAt:r.expires_at,description:r.description||'',rules:r.rules||'',hasPassword:!!r.password_hash,memberCount:count,showJoinLeave:!!(r.show_join_notices??r.show_join_leave)&&!!(r.show_leave_notices??r.show_join_leave),...('show_join_notices' in r?{showJoinNotices:!!r.show_join_notices,showLeaveNotices:!!r.show_leave_notices}:{})}}
 async function hasPrimaryKey(db,roomId,key){
  if(!key)return false;
  const primary=await db.prepare("SELECT key_hash FROM room_admins WHERE room_id=? AND visitor_id='__admin_key__'").bind(roomId).first();
@@ -203,8 +203,8 @@ const roomPageSize = 150;
 function roomMessagesQuery(db,id,{master=false,before=null,reactions=true,room}={}) {
  // Filter legacy announcements before pagination. Ordinary chat text is never filtered.
  const hidden=["m.text GLOB '* changed their username to *'"];
- if(!room?.show_join_notices)hidden.push("m.text GLOB '* joined the room'");
- if(!room?.show_leave_notices)hidden.push("m.text GLOB '* left the room'");
+ if(!(room?.show_join_notices??room?.show_join_leave))hidden.push("m.text GLOB '* joined the room'");
+ if(!(room?.show_leave_notices??room?.show_join_leave))hidden.push("m.text GLOB '* left the room'");
  const reactionColumn=reactions?`(SELECT json_group_array(json_object('emoji',emoji,'count',total))
    FROM (SELECT emoji,COUNT(*) AS total FROM message_reactions
     WHERE room_id=m.room_id AND message_id=m.id GROUP BY emoji))`:"'[]'";
@@ -538,7 +538,7 @@ if(path.length===2&&method==='GET'){
       dn=await reserveGeneratedName(db,id,v);
      }
     }
-    await db.prepare('INSERT INTO members(room_id,visitor_id,display_name,joined_at,last_seen) VALUES(?,?,?,?,?)').bind(id,v,dn,now(),now()).run();await activity(db,id,`${dn} joined the room`);if(room.show_join_notices)await roomEvent(db,id,`${dn} joined the room`);
+    await db.prepare('INSERT INTO members(room_id,visitor_id,display_name,joined_at,last_seen) VALUES(?,?,?,?,?)').bind(id,v,dn,now(),now()).run();await activity(db,id,`${dn} joined the room`);if((room.show_join_notices??room.show_join_leave))await roomEvent(db,id,`${dn} joined the room`);
    }else await db.prepare('UPDATE members SET last_seen=? WHERE room_id=? AND visitor_id=?').bind(now(),id,v).run();
    if(existing&&!explicitPassword&&!credential&&!suppliedInvite){
     const isAdmin=await admin(db,request,id,env);
@@ -568,7 +568,7 @@ if(path.length===2&&method==='GET'){
    if(b.includeThread===true)return json(await roomThread(db,room,v,account?.id,membership,room.creator_id===v||isOwner));
    return json({room:{...await publicRoom(db,id),isYourRoom:room.creator_id===v||isOwner},member:membership});
   }
-  if(path.length===3&&path[2]==='leave'&&method==='POST'){const v=visitor(request),m=await member(db,request,id);if(m){await db.prepare('DELETE FROM members WHERE room_id=? AND visitor_id=?').bind(id,v).run();await activity(db,id,`${m.display_name} left the room`);if(room.show_leave_notices)await roomEvent(db,id,`${m.display_name} left the room`)}await db.batch([db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__invite_guest__:${v}`),db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__member_only__:${v}`)]);return json({ok:true})}
+  if(path.length===3&&path[2]==='leave'&&method==='POST'){const v=visitor(request),m=await member(db,request,id);if(m){await db.prepare('DELETE FROM members WHERE room_id=? AND visitor_id=?').bind(id,v).run();await activity(db,id,`${m.display_name} left the room`);if((room.show_leave_notices??room.show_join_leave))await roomEvent(db,id,`${m.display_name} left the room`)}await db.batch([db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__invite_guest__:${v}`),db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__member_only__:${v}`)]);return json({ok:true})}
   if(path.length===3&&path[2]==='messages'&&method==='POST'){
    const v=visitor(request),m=await member(db,request,id);
    if(!m)return fail('Join this room first.',403);
@@ -641,10 +641,20 @@ if(path.length===2&&method==='GET'){
    const account=await currentAccount(db,request);
    const isYourRoom=room.creator_id===visitor(request)||!!account&&room.creator_account_id===account.id;
    const notices=[],values=[];
+   // Older clients always send a combined checkbox, even for admin-only edits.
+   if(isYourRoom && typeof b.showJoinLeave==='boolean' && !('showJoinNotices' in b || 'showLeaveNotices' in b)
+      && b.showJoinLeave!==safeRoom(room).showJoinLeave){
+    if('show_join_notices' in room)b.showJoinNotices=b.showLeaveNotices=b.showJoinLeave;
+    else if('show_join_leave' in room){
+     notices.push('show_join_leave=?');
+     values.push(Number(b.showJoinLeave));
+    }
+   }
    for(const [field,column] of [['showJoinNotices','show_join_notices'],['showLeaveNotices','show_leave_notices']]){
     if(!Object.hasOwn(b,field))continue;
     if(!isYourRoom)return fail('Only the room owner can change chat notices.',403);
     if(typeof b[field]!=='boolean')return fail('Chat notices must be on or off.');
+    if(!(column in room))return fail('Room notice settings need a database update.',503);
     notices.push(column+'=?');
     values.push(Number(b[field]));
    }

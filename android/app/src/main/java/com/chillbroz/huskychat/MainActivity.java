@@ -731,7 +731,7 @@ public final class MainActivity extends Activity {
                 new CancellationSignal(), getMainExecutor(), new androidx.credentials.CredentialManagerCallback<
                     androidx.credentials.GetCredentialResponse, androidx.credentials.exceptions.GetCredentialException>() {
                 @Override public void onResult(androidx.credentials.GetCredentialResponse result) {
-                    if (destroyed || screen != viewVersion) return;
+                    if (destroyed) return;
                     try {
                         String token = com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
                             .createFrom(result.getCredential().getData()).getIdToken();
@@ -3785,6 +3785,7 @@ public final class MainActivity extends Activity {
             account.addView(space(12));
             account.addView(waButton("Sign up", true, () -> showAuth(true, null)));
             account.addView(waButton("Sign in", false, () -> showAuth(false, null)));
+            account.addView(waButton("Sign in with Google", false, this::googleSignIn));
         }
     }
 
