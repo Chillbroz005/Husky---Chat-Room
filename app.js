@@ -452,7 +452,60 @@ const emojiGroups={'Smileys':['😀','😃','😄','😁','😆','😅','😂','
 start().then(()=>{const id=new URLSearchParams(location.search).get('room');if(activeRoom)return;if(masterCode()){const savedCode=masterCode();openMasterDashboard(savedCode,id||'').catch(()=>{localStorage.removeItem('gather-master-code')});return}});
 
 $('room-password-close').onclick=()=>$('room-password-modal').classList.remove('show');$('room-password-cancel').onclick=()=>$('room-password-modal').classList.remove('show');$('room-password-submit').onclick=submitRoomPassword;$('room-password-entry').onkeydown=e=>{if(e.key==='Enter')submitRoomPassword()};$('room-password-modal').onclick=e=>{if(e.target.id==='room-password-modal')e.currentTarget.classList.remove('show')};$('room-share-close').onclick=()=>$('room-share-modal').classList.remove('show');$('room-share-modal').onclick=e=>{if(e.target.id==='room-share-modal')e.currentTarget.classList.remove('show')};$('share-copy-link').onclick=copyRoomInvite;
-$('copy-admin-password').onclick=copyAdminPassword;$('close-admin-password').onclick=()=>$('admin-password-modal').classList.remove('show');$('admin-password-modal').onclick=e=>{if(e.target.id==='admin-password-modal')e.currentTarget.classList.remove('show')};$('edit-message-close').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-cancel').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-save').onclick=submitEditMessage;$('edit-message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submitEditMessage()}};$('edit-message-modal').onclick=e=>{if(e.target.id==='edit-message-modal')e.currentTarget.classList.remove('show')};document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('admin-password-modal').classList.remove('show');$('account-modal').classList.remove('show');$('edit-message-modal').classList.remove('show');$('room-settings-modal').hidden=true;$('emoji-panel').hidden=true;$('media-panel').hidden=true}});
+$('copy-admin-password').onclick=copyAdminPassword;$('close-admin-password').onclick=()=>$('admin-password-modal').classList.remove('show');$('admin-password-modal').onclick=e=>{if(e.target.id==='admin-password-modal')e.currentTarget.classList.remove('show')};$('edit-message-close').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-cancel').onclick=()=>$('edit-message-modal').classList.remove('show');$('edit-message-save').onclick=submitEditMessage;$('edit-message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submitEditMessage()}};$('edit-message-modal').onclick=e=>{if(e.target.id==='edit-message-modal')e.currentTarget.classList.remove('show')};
+const tutorialSteps=[
+ {title:'Create & Join Rooms',body:'Create a temporary room with an optional member password and self-destruct timer, or join any room using its Room ID or invite link. No account is required.'},
+ {title:'Chat, Media & Mentions',body:'Send text, emojis, GIFs, and stickers, reply to messages, and react. Use <b>@admin</b> to alert room admins or <b>@creator</b> to alert the site creator.'},
+ {title:'Room Settings & Owner Controls',body:'Room owners and admins can update room details, rules, expiry and passwords. Only owners can turn on join and leave notices. Both start off.'},
+ {title:'Appearance & Privacy',body:'Switch between Light and Dark themes or Classic, Studio, and Horizon layouts from the top bar. Rooms and messages are deleted automatically when the timer expires.'}
+];
+let tutorialIndex=0,tutorialOrigin='welcome';
+function renderTutorial(){
+ const step=tutorialSteps[tutorialIndex];
+ $('tutorial-title').textContent=step.title;
+ $('tutorial-step-label').textContent=`Step ${tutorialIndex+1} of ${tutorialSteps.length}`;
+ $('tutorial-body').innerHTML=step.body;
+ $('tutorial-prev').disabled=tutorialIndex===0;
+ $('tutorial-next').textContent=tutorialIndex===tutorialSteps.length-1?'Finish':'Next';
+}
+function openTutorial(origin='welcome'){
+ tutorialOrigin=origin;
+ tutorialIndex=0;
+ renderTutorial();
+ $('more-menu').hidden=true;
+ $('more-menu-button').setAttribute('aria-expanded','false');
+ $('tutorial-modal').classList.add('show');
+}
+function closeTutorial(){
+ $('tutorial-modal').classList.remove('show');
+ if(tutorialOrigin==='settings'&&activeRoom){
+  $('room-settings-modal').hidden=false;
+  renderSettings();
+ }else if(tutorialOrigin==='welcome'){
+  showView('home');
+ }
+}
+$('more-menu-button').onclick=e=>{
+ e.stopPropagation();
+ const open=$('more-menu').hidden;
+ $('more-menu').hidden=!open;
+ $('more-menu-button').setAttribute('aria-expanded',String(open));
+};
+document.addEventListener('pointerdown',e=>{
+ const menu=$('more-menu'),btn=$('more-menu-button');
+ if(menu&&!menu.hidden&&!menu.contains(e.target)&&!btn.contains(e.target)){
+  menu.hidden=true;
+  btn.setAttribute('aria-expanded','false');
+ }
+});
+$('menu-tutorial-button').onclick=()=>openTutorial('menu');
+$('welcome-tutorial-button').onclick=()=>openTutorial('welcome');
+$('welcome-google-signin').onclick=()=>openAccountModal();
+$('tutorial-close').onclick=closeTutorial;
+$('tutorial-modal').onclick=e=>{if(e.target.id==='tutorial-modal')closeTutorial()};
+$('tutorial-prev').onclick=()=>{if(tutorialIndex>0){tutorialIndex--;renderTutorial()}};
+$('tutorial-next').onclick=()=>{if(tutorialIndex<tutorialSteps.length-1){tutorialIndex++;renderTutorial()}else{closeTutorial()}};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('admin-password-modal').classList.remove('show');$('account-modal').classList.remove('show');$('edit-message-modal').classList.remove('show');$('tutorial-modal').classList.remove('show');$('more-menu').hidden=true;$('room-settings-modal').hidden=true;$('emoji-panel').hidden=true;$('media-panel').hidden=true}});
 
 $('chat-search').addEventListener('input',e=>setChatSearch(e.target.value));
 $('chat-search').addEventListener('keydown',e=>{
