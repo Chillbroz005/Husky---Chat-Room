@@ -1042,7 +1042,7 @@ test('room names stay on previous messages through manual rename, regeneration a
   await send(path+'/messages',{text:'four'});
   const rows=(await DB.prepare("SELECT display_name FROM messages WHERE kind='text' ORDER BY id").all()).results;
   assert.deepEqual(rows.map(r=>r.display_name),['First','Second',generated.displayName,'LastUser']);
-  assert.ok(await DB.prepare("SELECT id FROM messages WHERE kind='event' AND text='First changed their username to Second'").first());
+  assert.equal(await DB.prepare("SELECT id FROM messages WHERE kind='event' AND text LIKE '% changed their username to %'").first(),null);
 });
 
 test('Google login checks signed claims, session, and stable identity', {skip:!DatabaseSync}, async t=>{
@@ -1073,4 +1073,69 @@ test('Google login checks signed claims, session, and stable identity', {skip:!D
   const username=(await first.json()).account.username;
   assert.equal((await (await login({email:'changed@example.org'})).json()).account.username,username);
   assert.equal((await login({sub:'other'})).status,409);
+});
+
+test('only the owner controls independent join and leave notices, both initially off', {skip:!DatabaseSync}, async()=>{
+  const DB=createTestDb(), env={DB,SESSION_SECRET:secret};
+  const call=(path,method,body,cookie='',key='')=>onRequest({
+    request:new Request('https://example.test/api/'+path,{
+      method,headers:{'content-type':'application/json',Cookie:cookie,'X-Admin-Key':key},
+      body:body===undefined?undefined:JSON.stringify(body)
+    }),env
+  });
+  const created=await call('rooms','POST',{name:'Quiet room',expiresMinutes:60,creatorName:'Owner'});
+  const owner=cookieHeader(created),{room,adminKey}=await created.json(),path='rooms/'+room.id;
+  assert.equal(room.showJoinNotices,false);
+  assert.equal(room.showLeaveNotices,false);
+  const settings=(flags,cookie=owner,key=adminKey)=>call(path+'/settings','PATCH',{expiresMinutes:60,...flags},cookie,key);
+  const join=name=>call(path+'/join','POST',{displayName:name,includeThread:true});
+  const leave=async cookie=>assert.equal((await call(path+'/leave','POST',{},cookie)).status,200);
+  const read=async()=> (await call(path,'GET',undefined,owner,adminKey)).json();
+  const events=async()=> (await read()).messages.filter(m=>m.kind==='event').map(m=>m.text);
+  const quiet=await join('Quiet');
+  await leave(cookieHeader(quiet));
+  assert.deepEqual(await events(),['Owner created the room']);
+  const mod=await join('Moderator'), modCookie=cookieHeader(mod);
+  const promoted=await call(path+'/admins','POST',{targetId:mod.headers.get('X-Husky-Visitor-Id')},owner,adminKey);
+  const modKey=(await promoted.json()).adminKey;
+  assert.ok(modKey);
+  const elevated=await call(path+'/join','POST',{},modCookie,modKey);
+  assert.equal((await elevated.json()).member.role,'admin');
+  assert.equal((await settings({showJoinNotices:true},modCookie,modKey)).status,403);
+  assert.equal((await settings({showLeaveNotices:true},modCookie,modKey)).status,403);
+  assert.equal((await settings({showJoinNotices:'yes'})).status,400);
+  assert.equal((await settings({showJoinNotices:true})).status,200);
+  assert.equal((await settings({},modCookie,modKey)).status,200);
+  const first=await join('First');
+  const thread=await first.json();
+  assert.equal(thread.room.showJoinNotices,true);
+  assert.ok(thread.messages.some(m=>m.text==='First joined the room'));
+  await leave(cookieHeader(first));
+  assert.ok(!(await events()).includes('First left the room'));
+  assert.equal((await settings({showJoinNotices:false,showLeaveNotices:true})).status,200);
+  const second=await join('Second');
+  await leave(cookieHeader(second));
+  assert.deepEqual(await events(),['Owner created the room','Second left the room']);
+  assert.equal((await settings({showJoinNotices:true})).status,200);
+  assert.deepEqual(await events(),['Owner created the room','First joined the room','Second left the room']);
+  assert.ok((await read()).activity.some(a=>a.text==='Quiet joined the room'));
+});
+
+test('legacy rename events stay hidden in chat history without hiding normal messages', {skip:!DatabaseSync}, async()=>{
+  const DB=createTestDb(), env={DB,SESSION_SECRET:secret};
+  const created=await onRequest({request:new Request('https://example.test/api/rooms',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'History room',expiresMinutes:60})
+  }),env});
+  const {room}=await created.json();
+  const text='Ann changed their username to Amy';
+  for(const kind of ['event','text']){
+    await DB.prepare("INSERT INTO messages(room_id,sender_id,display_name,kind,text,created_at) VALUES(?, '', '', ?, ?, ?)")
+      .bind(room.id,kind,text,Date.now()).run();
+  }
+  for(const suffix of ['', '?before=9999']){
+    const thread=await onRequest({request:new Request('https://example.test/api/rooms/'+room.id+suffix,{
+      headers:{Cookie:cookieHeader(created)}
+    }),env});
+    assert.deepEqual((await thread.json()).messages.filter(m=>m.text===text).map(m=>m.kind),['text']);
+  }
 });

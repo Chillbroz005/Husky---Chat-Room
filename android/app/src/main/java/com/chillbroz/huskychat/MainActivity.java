@@ -591,6 +591,8 @@ public final class MainActivity extends Activity {
         intro.addView(label("Start a room. Bring your people.", 20, cInk(), true));
         intro.addView(space(8));
         intro.addView(label("Share an invite link or room code and chat in real time. Rooms expire on a timer you choose.", 15, cMuted()));
+        intro.addView(space(8));
+        intro.addView(waButton("Take a tour", false, this::showTutorial));
         root.addView(intro);
 
         LinearLayout webAndPrivacy = column();
@@ -872,7 +874,8 @@ public final class MainActivity extends Activity {
             menu.getMenu().add(0, 4, 3, signedInAccount ? "Account" : "Sign in / Sign up");
             menu.getMenu().add(0, 5, 4, "Check for updates");
             menu.getMenu().add(0, 6, 5, "Privacy & safety");
-            if (signedInAccount) menu.getMenu().add(0, 7, 6, "Sign out");
+            menu.getMenu().add(0, 9, 6, "Tutorial");
+            if (signedInAccount) menu.getMenu().add(0, 7, 7, "Sign out");
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1 -> showSettings();
@@ -882,6 +885,7 @@ public final class MainActivity extends Activity {
                     case 5 -> checkForUpdates(false);
                     case 6 -> showPolicyMenu();
                     case 7 -> signOut();
+                    case 9 -> showTutorial();
                 }
                 return true;
             });
@@ -1654,7 +1658,8 @@ public final class MainActivity extends Activity {
             menu.getMenu().add(0, 4, 3, "Share invite");
             menu.getMenu().add(0, 5, 4, "Open in browser");
             if ("admin".equals(myRole)) menu.getMenu().add(0, 6, 5, "Room settings");
-            menu.getMenu().add(0, 7, 6, "Leave room");
+            menu.getMenu().add(0, 9, 6, "Tutorial");
+            menu.getMenu().add(0, 7, 7, "Leave room");
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
                     case 1 -> showRenameDialog();
@@ -1665,6 +1670,7 @@ public final class MainActivity extends Activity {
                     case 6 -> showRoomSettingsScreen();
                     case 7 -> { busy = false; leaveRoom(true); }
                     case 8 -> showMessageSearch(topBar, chatHeader);
+                    case 9 -> showTutorial();
                 }
                 return true;
             });
@@ -3255,6 +3261,15 @@ public final class MainActivity extends Activity {
         form.addView(rules);
         NumberPicker[] expiry = addExpiryWheels(form, minsLeft);
         form.addView(newPass);
+        boolean owner = room != null && room.optBoolean("isYourRoom") && room.has("showJoinNotices");
+        CheckBox joins = owner ? noticeOption("Show when members join", room.optBoolean("showJoinNotices")) : null;
+        CheckBox leaves = owner ? noticeOption("Show when members leave", room.optBoolean("showLeaveNotices")) : null;
+        if (owner) {
+            form.addView(space(14));
+            form.addView(label("Chat notices", 15, cAccent(), true));
+            form.addView(joins);
+            form.addView(leaves);
+        }
 
         if (currentThread != null) {
             JSONArray activity = currentThread.optJSONArray("activity");
@@ -3274,9 +3289,12 @@ public final class MainActivity extends Activity {
             int mins = expiryMinutes(expiry);
             if (mins < 1) { toast("Choose at least 1 minute."); return; }
             JSONObject settingsBody = json("name", value(name), "description", value(desc), "rules", value(rules), "expiresMinutes", mins);
+            boolean showJoins = owner && joins.isChecked();
+            boolean showLeaves = owner && leaves.isChecked();
             String pass = newPass.getText().toString();
             if (!pass.isEmpty() && pass.length() < 8) { toast("Password must be at least 8 characters."); return; }
             runSilent(() -> {
+                if (owner) settingsBody.put("showJoinNotices", showJoins).put("showLeaveNotices", showLeaves);
                 JSONObject res = api.request("PATCH", "rooms/" + code + "/settings", settingsBody, key);
                 if (!pass.isEmpty()) api.request("PUT", "rooms/" + code + "/password", json("password", pass), key);
                 return res;
@@ -3572,8 +3590,105 @@ public final class MainActivity extends Activity {
         settings.addView(waButton("Back to chats", true, this::navigateBack));
     }
 
+    private void showTutorial() {
+        LinearLayout page = openScreen("Tutorial", "");
+        showTutorialStep(page, 0);
+    }
+
+    private void showTutorialStep(LinearLayout page, int step) {
+        String[][] steps = {
+            {"Create or join a room", "Tap + on the Rooms screen to start a conversation. Choose how long it lasts, from one minute to 30 days.",
+             "Have an invitation? Open the link or tap Join and enter the six-character room code."},
+            {"Invite your group", "Open the room’s ⋮ menu and choose Share invite. Send the link only to people you want in the room.",
+             "Keep the admin key private. For a password-protected room, share the member password instead."},
+            {"Format a message", "Press and hold a word in the practice box. Drag the handles to select text, then choose Bold or Italic. Look under ⋮ for more actions.",
+             "Try it here. Nothing you type is sent to a room."},
+            {"Reply, react and search", "Swipe a message to the right to reply. Tap a message to react, or hold it and choose Select to copy part of the text.",
+             "Web search sends the selected words to Google. To find a message in this room, use ⋮ and Search messages."},
+            {"Check unread messages", "A green time and number show unread messages on this device. Open the room to clear the count.",
+             "Hold a room in the list to pin, archive or mute it. Muting silences alerts and keeps the unread count."},
+            {"Manage a room", "Owners can open Room settings to show when people join or leave. Both notices start off. Admins can edit rules and extend the timer before it expires.",
+             "Open People here to manage members. If you edit your username, earlier messages keep the name you used when you sent them."},
+            {"Protect your privacy", "Use Settings to set a PIN and choose whether notifications show message previews.",
+             "Room expiry ends access in Husky. Other people may have saved copies. You can revisit this tour in Help & FAQ."}
+        };
+        hideKeyboard();
+        page.removeAllViews();
+        TextView progress = label("Step " + (step + 1) + " of " + steps.length, 14, cAccent(), true);
+        progress.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        page.addView(progress);
+        LinearLayout track = row();
+        for (int index = 0; index < steps.length; index++) {
+            View segment = new View(this);
+            segment.setBackground(shape(index <= step ? cAccent() : cDivider(), 3));
+            LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(0, dp(5), 1);
+            bar.setMarginEnd(dp(4));
+            track.addView(segment, bar);
+        }
+        page.addView(space(8));
+        page.addView(track);
+        page.addView(space(24));
+        TextView title = label(steps[step][0], 24, cInk(), true);
+        title.setAccessibilityHeading(true);
+        page.addView(title);
+        page.addView(space(12));
+        page.addView(label(steps[step][1], 17, cInk()));
+        page.addView(space(16));
+        LinearLayout example = column();
+        example.setPadding(dp(16), dp(14), dp(16), dp(14));
+        example.setBackground(shape(cCard(), 16));
+        example.addView(label(steps[step][2], 15, cMuted()));
+        if (step == 2) {
+            EditText practice = field("Practice message", InputType.TYPE_CLASS_TEXT, 255);
+            practice.setText("Meet us at noon");
+            ChatText.selection(this, practice);
+            example.addView(practice);
+            TextView preview = label("", 17, cInk());
+            preview.setPadding(0, dp(12), 0, 0);
+            preview.setText(ChatText.render(practice.getText().toString()));
+            practice.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+                public void onTextChanged(CharSequence text, int start, int before, int count) {
+                    preview.setText(ChatText.render(text.toString()));
+                }
+                public void afterTextChanged(Editable text) {}
+            });
+            example.addView(preview);
+        }
+        page.addView(example);
+        page.addView(space(24));
+        LinearLayout actions = row();
+        if (step > 0) {
+            actions.addView(waButton("Back", false, () -> showTutorialStep(page, step - 1)),
+                new LinearLayout.LayoutParams(0, -2, 1));
+            actions.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        }
+        boolean last = step == steps.length - 1;
+        actions.addView(waButton(last ? "Finish" : "Next", true, () -> {
+            if (last) navigateBack();
+            else showTutorialStep(page, step + 1);
+        }), new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(actions);
+        if (!last) page.addView(waButton("Skip", false, this::navigateBack));
+        page.post(() -> {
+            if (page.getParent() instanceof ScrollView scroll) scroll.scrollTo(0, 0);
+            if (title.isAttachedToWindow()) title.announceForAccessibility(progress.getText() + ". " + title.getText());
+        });
+    }
+
+    private CheckBox noticeOption(String title, boolean enabled) {
+        CheckBox option = new CheckBox(this);
+        option.setText(title);
+        option.setTextColor(cInk());
+        option.setMinHeight(dp(48));
+        option.setChecked(enabled);
+        return option;
+    }
+
     private void showHelpFaq() {
         LinearLayout content = openScreen("Help & FAQ", "");
+        content.addView(waButton("Tutorial", false, this::showTutorial));
+        content.addView(space(16));
 
         addFaq(content, "How do I create or join a room?",
             "Tap + on the Rooms screen to create a room. Tap Join to enter a room code, or open a Husky invite link.");
